@@ -192,6 +192,25 @@ function terminalEndpoint(){
     return /^exec\/[a-f0-9]{64}$/.test(route)?'http://127.0.0.1:12848/'+route:null;
   }catch{return null}
 }
+function channelConfiguration(){
+  const keyDir=path.join(os.homedir(),'Library','Application Support','McpGo','playwright');
+  const hasFile=file=>{try{const st=fs.lstatSync(file);return st.isFile()&&!st.isSymbolicLink()&&st.size>0}catch{return false}};
+  const hasKey=service=>{try{execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s',service],{stdio:'ignore',timeout:2500});return true}catch{return false}};
+  return {terminal:hasFile(path.join(os.homedir(),'.config','tunnel-client','chat-terminal-hub.yaml'))&&hasKey('com.chat-terminal-hub.openai.tunnel'),
+    playwright:hasFile(path.join(keyDir,'tunnel.id'))&&(hasFile(path.join(keyDir,'tunnel.key'))||hasKey('com.mcphub.playwright.openai.tunnel'))};
+}
+function migrateRecoveryIntent(){
+  const configured=channelConfiguration();
+  for(const [channel,state] of Object.entries(recovery.snapshot())){
+    if(!['new','unconfigured'].includes(state.intentSource))continue;
+    if(!configured[channel]){
+      if(state.intentSource==='new')recovery.setDesired(channel,false,'unconfigured');
+      continue;
+    }
+    const label=RECOVERY_LABELS[channel];
+    recovery.setDesired(channel,job(label).loaded&&agentOwned(label),'migrated');
+  }
+}
 async function status() {
   const terminal=channelJobs('terminal'),browser=channelJobs('browser');
   const evidence=snapshots.read('browser',jobsKey(browser));
@@ -199,11 +218,7 @@ async function status() {
   const backend=health.browser.backend===true,proxy=health.browser.proxy===true;
   const browserSession=connectionHealth.fresh(evidence?.checkedAt,Date.now())?evidence.telemetry:null;
   const mcpReady=backend&&proxy&&health.browser.mcp;
-  const keyDir=path.join(os.homedir(),'Library','Application Support','McpGo','playwright');
-  const hasFile = n => {try {return fs.statSync(`${keyDir}/${n}`).size>0;}catch{return false;}};
-  const hasKeychain = (() => {try {execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s','com.mcphub.playwright.openai.tunnel'],{stdio:'ignore',timeout:2500});return true;}catch{return false;}})();
-  const terminalConfigured=(() => {try {execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s','com.chat-terminal-hub.openai.tunnel'],{stdio:'ignore',timeout:2500});return true;}catch{return false;}})();
-  const configured=hasFile('tunnel.id') && (hasFile('tunnel.key') || hasKeychain);
+  const {terminal:terminalConfigured,playwright:configured}=channelConfiguration();
   return {installationRoot:ROOT,busy,mcpVersions:mcpVersions(ROOT),recovery:recovery.snapshot(),connectionHealth:health,connectionHistory:healthHistory.snapshot(),terminal:{oneshot:terminal[0],tunnel:terminal[1],configured:terminalConfigured},playwright:{browser:browser[0],proxy:browser[1],tunnel:browser[2],backend,proxyReady:proxy,mcpReady,browserSession,configured,extension:extensionStatus()},updatedAt:new Date().toISOString()};
 }
 function load(label) {
@@ -371,7 +386,7 @@ for(const channel of ['terminal','browser']){
 server.listen(PORT,'127.0.0.1',()=>console.log(`McpGo ready: http://127.0.0.1:${PORT}`));
 // Recovery is opt-in through the explicit Dashboard Start action. No legacy
 // tunnel, browser or terminal job is restarted when this code is installed.
-if(mode==='active')recovery.start();
+if(mode==='active'){migrateRecoveryIntent();recovery.start();}
 else setInterval(()=>{if(!busy)void recovery.tick().catch(e=>
   console.error('Tunnel recovery check failed:',e.code||'UNKNOWN'))},15000).unref();
 shadow?.start();

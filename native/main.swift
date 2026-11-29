@@ -111,9 +111,12 @@ extension Color {
 
 struct AgentState: Decodable { let loaded:Bool; let running:Bool; let pid:Int? }
 struct TerminalState: Decodable { let oneshot:AgentState; let tunnel:AgentState; let configured:Bool? }
-struct BrowserState: Decodable { let browser:AgentState; let proxy:AgentState; let tunnel:AgentState; let backend:Bool; let proxyReady:Bool; let mcpReady:Bool?; let configured:Bool }
+struct BrowserState: Decodable { let browser:AgentState; let proxy:AgentState; let tunnel:AgentState; let backend:Bool; let proxyReady:Bool; let mcpReady:Bool?; let configured:Bool; struct ExtensionInfo:Decodable { let configured:Bool }; let extensionInfo:ExtensionInfo?
+    private enum CodingKeys:String,CodingKey { case browser,proxy,tunnel,backend,proxyReady,mcpReady,configured; case extensionInfo="extension" }
+    var channelConfigured:Bool { configured && extensionInfo?.configured != false }
+}
 struct MCPVersionState: Decodable { let terminal:String?; let playwright:String? }
-struct RecoveryChannelState: Decodable { let desired:Bool; let status:String; let nextRetryAt:Double? }
+struct RecoveryChannelState: Decodable { let desired:Bool; let status:String; let nextRetryAt:Double?; let intentSource:String? }
 struct MCPRecoveryState: Decodable {
     let terminal:RecoveryChannelState?
     let playwright:RecoveryChannelState?
@@ -128,6 +131,8 @@ struct ConnectionChannel: Decodable {
     let tunnel: String
     let browser: String?
     let browserReason: String?
+    struct Queue: Decodable { let blocked: Bool?; let quarantined: Bool? }
+    let queue: Queue?
     let lastBrowserAt: Double?
     let lastCallAt: Double?
     func fresh(_ now: Date = Date()) -> Bool {
@@ -163,6 +168,7 @@ struct ConnectionPresentation {
     let reason: String
     let lastSuccessAt: Double?
     let nextRetryAt: Double?
+    let canRecover: Bool
     static let reasons = [
         "SERVICE_STOPPED": "Служба остановлена",
         "HEALTH_STALE": "Данные устарели",
@@ -203,7 +209,7 @@ struct ConnectionPresentation {
         var reason = c?.reason
         if panelExpired { state = "stale"; reason = "HEALTH_STALE" }
         else if configured == false { state = "unconfigured"; reason = "NOT_CONFIGURED" }
-        else if rec?.desired == false && rec?.status == "STOPPED_BY_USER" && configured == true { state = "stopped"; reason = "STOPPED_BY_USER" }
+        else if rec?.desired == false && rec?.status == "STOPPED_BY_USER" && configured == true && rec?.intentSource != "new" && rec?.intentSource != "unconfigured" { state = "stopped"; reason = rec?.intentSource == "migrated" ? "SERVICE_STOPPED" : "STOPPED_BY_USER" }
         else if checked != nil && !fresh { state = "stale"; reason = "HEALTH_STALE" }
         else if !fresh { state = "unknown"; reason = "NO_SNAPSHOT" }
         else if state == "ready" && c?.browser != nil && !(c?.lastBrowserAt.map { $0 <= now && now - $0 <= 300000 } ?? false) {
@@ -216,7 +222,8 @@ struct ConnectionPresentation {
         let next = !["stale", "stopped", "unconfigured"].contains(state) && rec?.desired == true ? rec?.nextRetryAt : nil
         return Self(state: state, label: labels[state] ?? "Не подтверждён",
                     reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальная готовность подтверждена" : "Соединение не подтверждено")) + (extraReason.map { " · " + (reasons[$0] ?? $0) } ?? ""),
-                    lastSuccessAt: c?.lastSuccessAt, nextRetryAt: next)
+                    lastSuccessAt: c?.lastSuccessAt, nextRetryAt: next,
+                    canRecover: fresh && !panelExpired && configured == true && (rec?.desired != false || rec?.intentSource == "new") && c?.mcp == true && c?.tunnel != "auth" && c?.tunnel != "throttled" && c?.queue?.blocked != true && c?.queue?.quarantined != true)
     }
     var detail: String {
         func time(_ stamp: Double?) -> String {
@@ -312,7 +319,7 @@ struct ActionResult: Decodable { let ok:Bool?; let error:String? }
         } catch {
             healthClock=Date()
             self.error="Локальная служба не отвечает. Откройте «Первое подключение», чтобы завершить настройку и запустить службы."
-            if !triedBootstrap {
+            if !triedBootstrap && (updated.map { Date().timeIntervalSince($0) > 30 } ?? true) {
                 triedBootstrap=true; startDashboard()
                 // Retry on the next timer tick instead of recursive polling.
             }
@@ -515,13 +522,13 @@ private struct ServicePanel: View {
                     .foregroundStyle(Palette.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ActionButton(title: "Запустить", symbol: "play.fill", kind: "primary", disabled: model.busy || model.state == nil || up) {
+                ActionButton(title: "Запустить", symbol: "play.fill", kind: "primary", disabled: model.busy || model.state == nil || summaryLabel == "Данные устарели" || up) {
                     Task { await model.perform("start", group: group) }
                 }
-                ActionButton(title: "Стоп", symbol: "stop.fill", kind: "danger", disabled: model.busy || !partial) {
+                ActionButton(title: "Стоп", symbol: "stop.fill", kind: "danger", disabled: model.busy || summaryLabel == "Данные устарели" || !components.contains(where: { $0.up || $0.caution })) {
                     Task { await model.perform("stop", group: group) }
                 }
-                ActionButton(title: "Рестарт", symbol: "arrow.clockwise", kind: "normal", disabled: model.busy || !partial) {
+                ActionButton(title: "Рестарт", symbol: "arrow.clockwise", kind: "normal", disabled: model.busy || summaryLabel == "Данные устарели" || !components.contains(where: { $0.up || $0.caution })) {
                     Task { await model.perform("restart", group: group) }
                 }
             }
@@ -759,7 +766,7 @@ private struct DashboardView: View {
     }
     private var browserView: ConnectionPresentation {
         ConnectionPresentation.project(model.state?.connectionHealth?.browser, model.state?.recovery?.playwright,
-            model.state?.playwright.configured, now: model.healthClock.timeIntervalSince1970 * 1000, receivedAt: model.updated.map { $0.timeIntervalSince1970 * 1000 })
+            model.state?.playwright.channelConfigured, now: model.healthClock.timeIntervalSince1970 * 1000, receivedAt: model.updated.map { $0.timeIntervalSince1970 * 1000 })
     }
     private var terminalOn: Bool { terminalView.state == "ready" }
     private var browserOn: Bool { browserView.state == "ready" }
@@ -919,10 +926,10 @@ private struct DashboardView: View {
                             ActionButton(title:"Проверить локально",symbol:"checkmark.shield",kind:"normal",disabled:model.busy || model.state == nil) {
                                 Task { await model.perform("verify-connection",group:"system") }
                             }
-                            ActionButton(title:"Terminal Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.busy || model.state == nil) {
+                            ActionButton(title:"Terminal Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.busy || !terminalView.canRecover) {
                                 Task { await model.perform("recover-tunnel",group:"terminal") }
                             }
-                            ActionButton(title:"Browser Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.busy || model.state == nil) {
+                            ActionButton(title:"Browser Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.busy || !browserView.canRecover) {
                                 Task { await model.perform("recover-tunnel",group:"playwright") }
                             }
                         }

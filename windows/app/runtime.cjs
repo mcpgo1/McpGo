@@ -145,7 +145,6 @@ class Runtime {
     this.recoveryMode=recoveryMode();
     this.replacing=new Set();
     const file=path.join(userData,'tunnel-recovery-state.json'+(this.recoveryMode==='shadow'?'.shadow':''));
-    this.recoveryNewState=!fs.existsSync(file);
     this.tunnelRecovery=this.recoveryMode==='legacy'?null:new TunnelRecovery({
       file,mode:this.recoveryMode,owner:()=>this.running,
       probe:channel=>this.probeRecovery(channel),
@@ -241,7 +240,7 @@ class Runtime {
     return {...this.readiness,terminalMcp:h.terminal.mcp,terminalTunnel:h.terminal.tunnel==='ready',
       browserMcp:h.browser.mcp,browserTunnel:h.browser.tunnel==='ready',
       chrome:h.browser.browser==='ready'?true:h.browser.browser==='failed'?false:null,
-      connectionHealth:h,history:this.healthHistory.snapshot()};
+      connectionHealth:h,history:this.healthHistory.snapshot(),recovery:this.recoveryMode==='active'?this.tunnelRecovery.snapshot():null};
   }
   state(){const snapshot={};for(const name of ['terminal','browser','proxy','autosendBrowser','autosend','messaging','terminalTunnel','browserTunnel']){
     snapshot[name]=this.entries.get(name)?.state||'stopped';
@@ -540,13 +539,16 @@ class Runtime {
     fs.mkdirSync(this.userData,{recursive:true});
     await Promise.all(CORE_SERVICES.map(name=>this.launch(name)));
     if(this.tunnelRecovery){
-      if(this.recoveryNewState){
-        for(const channel of Object.keys(tunnelNames)){
-          const cred=await this.credentials(channel==='terminal'?'terminal':'browser');
-          if(!this.running||generation!==this.generation)return;
-          this.tunnelRecovery.setDesired(channel,!!(cred?.id&&cred?.key));
-        }
-        this.recoveryNewState=false;
+      for(const channel of Object.keys(tunnelNames)){
+        const prior=this.tunnelRecovery.snapshot()[channel];
+        if(!['new','unconfigured'].includes(prior.intentSource))continue;
+        const cred=await this.credentials(channel==='terminal'?'terminal':'browser');
+        if(!this.running||generation!==this.generation)return;
+        const current=this.tunnelRecovery.snapshot()[channel];
+        if(!['new','unconfigured'].includes(current.intentSource))continue;
+        const configured=!!(cred?.id&&cred?.key);
+        if(configured||current.intentSource==='new')
+          this.tunnelRecovery.setDesired(channel,configured,configured?'migrated':'unconfigured');
       }
       this.tunnelRecovery.start();
     }

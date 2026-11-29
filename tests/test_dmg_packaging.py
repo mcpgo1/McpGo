@@ -34,7 +34,7 @@ class DmgPackagingTests(unittest.TestCase):
         self.assertNotIn("stall-watchdog.mjs", builder.SOURCES["autosend"])
         for entry in ("resource_locks.js", "resource_policy.js", "platform.js", "mcp-version.json"):
             self.assertIn(entry, builder.SOURCES["terminal"])
-        for entry in ("tunnel-health.mjs", "tunnel-recovery.mjs", "mcp-versions.mjs"):
+        for entry in ("tunnel-health.mjs", "tunnel-recovery.mjs", "mcp-versions.mjs", "connection-presentation.js", "connection-health.cjs", "tunnel-recovery.cjs", "tunnel-health.cjs"):
             self.assertIn(entry, builder.SOURCES["dashboard"])
         for entry in ("chat-state.mjs", "guarded-send.mjs", "browser-events.mjs",
                       "conversation-fsm.mjs"):

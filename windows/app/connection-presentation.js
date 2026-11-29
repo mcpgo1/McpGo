@@ -23,7 +23,7 @@
   let state=c?.state||'unknown',reason=c?.reason||null;
   if(panelExpired){state='stale';reason='HEALTH_STALE'}
   else if(configured===false){state='unconfigured';reason='NOT_CONFIGURED'}
-  else if(rec?.desired===false&&rec.status==='STOPPED_BY_USER'&&configured===true){state='stopped';reason='STOPPED_BY_USER'}
+  else if(rec?.desired===false&&rec.status==='STOPPED_BY_USER'&&configured===true&&!['new','unconfigured'].includes(rec.intentSource)){state='stopped';reason=rec.intentSource==='migrated'?'SERVICE_STOPPED':'STOPPED_BY_USER'}
   else if(finite(checked)&&!fresh){state='stale';reason='HEALTH_STALE'}
   else if(!fresh){state='unknown';reason='NO_SNAPSHOT'}
   else if(state==='ready'&&c.browser!=null&&(!finite(c.lastBrowserAt)||c.lastBrowserAt>now||now-c.lastBrowserAt>300000)){
@@ -33,6 +33,7 @@
   }
   if(!Object.hasOwn(labels,state))state='unknown';
   return {state,label:labels[state],reason:(reason?reasons[reason]||reason:state==='ready'?'Локальная готовность подтверждена':'Соединение не подтверждено')+(!['stale','stopped','unconfigured'].includes(state)&&c?.browserReason&&c.browserReason!==reason?' · '+(reasons[c.browserReason]||c.browserReason):''),
+   canRecover:fresh&&!panelExpired&&configured===true&&(rec?.desired!==false||rec?.intentSource==='new')&&c?.mcp===true&&!['auth','throttled'].includes(c.tunnel)&&!c.queue?.blocked&&!c.queue?.quarantined,
    lastSuccessAt:finite(c?.lastSuccessAt)?c.lastSuccessAt:null,
    nextRetryAt:state!=='stale'&&state!=='stopped'&&state!=='unconfigured'&&rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null};
  }

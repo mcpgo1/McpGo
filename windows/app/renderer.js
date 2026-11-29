@@ -85,7 +85,7 @@ function channelView(data,channel,now=Date.now()){
  const readiness=data.readiness||{},recovery=data.recovery||readiness.recovery||{};
  const browser=channel==='browser';
  return presentation.project(readiness.connectionHealth?.[channel],browser?(recovery.playwright||recovery.browser):recovery.terminal,
-  browser?data.browserTunnel?.configured:data.terminal?.configured,now,receivedAt);
+  browser?(data.browserTunnel?.configured===true&&data.playwrightExtension?.configured!==false):data.terminal?.configured,now,receivedAt);
 }
 function updateSummary(data){
  const terminal=channelView(data,'terminal'),browser=channelView(data,'browser');
@@ -96,6 +96,8 @@ function updateSummary(data){
  $('connection-dot').classList.toggle('is-online',count>0);
  for(const [id,view] of [['terminal-pill',terminal],['browser-pill',browser]]){
   const pill=$(id);
+  const recover=$(id==='terminal-pill'?'recover-terminal-tunnel':'recover-browser-tunnel');
+  if(recover)recover.disabled=!view.canRecover;
   pill.textContent=view.label;
   pill.classList.toggle('is-running',view.state==='ready');
   pill.classList.toggle('is-partial',!['ready','stopped','unconfigured'].includes(view.state));
@@ -178,7 +180,15 @@ for(const [id,name] of [['recover-terminal-tunnel','terminalTunnel'],['recover-b
  try{if(!window.confirm('Переподключить только туннель? Текущий сетевой вызов может быть прерван.'))return;render(await window.mcpgo.recoverTunnel(name));message('Переподключаем туннель…')}catch(e){message(e.message,true)}
 };
 window.mcpgo.status().then(data=>{render(data);message('Локальные сервисы запускаются автоматически.')})
-  .catch(e=>message(e.message,true));
+  .catch(e=>{
+    if(!lastOverview){const view=presentation.project(null,null,null);
+      for(const channel of ['terminal','browser']){
+       $(channel+'-pill').textContent=view.label;
+       $(channel+'-health-detail').textContent=presentation.detail(view);
+       $(channel==='terminal'?'recover-terminal-tunnel':'recover-browser-tunnel').disabled=true;
+      }
+    }message(e.message,true);
+  });
 $('settings').addEventListener('submit',async event=>{
  event.preventDefault();
  const button=event.currentTarget.querySelector('button[type=submit]');button.disabled=true;

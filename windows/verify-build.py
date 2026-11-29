@@ -47,6 +47,13 @@ def verify_onboarding_asar(archive:pathlib.Path)->None:
         html=read_entry("app/index.html").decode("utf8")
         if sorted(re.findall(r'data-wizard-page="([0-6])"',html))!=list("0123456"):
             raise RuntimeError("Seven-step wizard missing from packaged app")
+        projection = read_entry("app/connection-presentation.js")
+        if projection != (ROOT/"dashboard/connection-presentation.js").read_bytes():
+            raise RuntimeError("Packaged connection presentation mismatch")
+        if not re.search(r'<script src="connection-presentation\.js"></script><script src="renderer\.js">', html):
+            raise RuntimeError("Packaged renderer does not load connection presentation first")
+        if b"McpGoConnectionPresentation" not in read_entry("app/renderer.js"):
+            raise RuntimeError("Packaged renderer does not consume connection presentation")
         if not read_entry("app/wizard-doctor.cjs"):
             raise RuntimeError("Windows onboarding diagnostics missing")
     print("Verified packaged seven-step wizard and original onboarding images")

@@ -26,7 +26,7 @@ function readRecord(file) {
       return [t,{...blank(a.desired),...a,attempts:a.attempts.filter(x=>Number.isFinite(x))}];
     }));
   } catch(e) {
-    if(e.code==='ENOENT')return Object.fromEntries(TARGETS.map(t=>[t,blank()]));
+    if(e.code==='ENOENT')return Object.fromEntries(TARGETS.map(t=>[t,{...blank(),intentSource:"new"}]));
     // Corrupt records must not trigger automated restarts.
     return Object.fromEntries(TARGETS.map(t=>[t,{...blank(),status:'NEEDS_ATTENTION',lastProblem:'STATE_UNREADABLE'}]));
   }
@@ -56,11 +56,11 @@ class TunnelRecovery {
   }
   snapshot(){return Object.fromEntries(TARGETS.map(t=>[t,{...this.targets[t],attempts:this.targets[t].attempts.length}]))}
   save(){persist(this.file,this.targets)}
-  setDesired(t,desired){
+  setDesired(t,desired,intentSource="explicit"){
     if(!TARGETS.includes(t)||typeof desired!=='boolean')throw Error('INVALID_TARGET');
     const slot=this.slots[t];slot.generation++;slot.exit=false;slot.pending=false;
     this.cancel(t);
-    const next={...this.targets,[t]:blank(desired)};
+    const next={...this.targets,[t]:{...blank(desired),intentSource}};
     persist(this.file,next);this.targets=next;
     if(desired&&this.running)this.request(t);
   }
@@ -75,7 +75,7 @@ class TunnelRecovery {
     if(!this.running||!this.targets[t].desired)return;
     const slot=this.slots[t];this.cancel(t);
     if(slot.flight){slot.pending=true;return}
-    void this.run(t).catch(()=>{}); 
+    void this.run(t).catch(()=>{});
   }
   manual(t){
     if(!this.targets[t]?.desired||this.slots[t].flight||this.mode==='shadow')return Promise.resolve(false);
