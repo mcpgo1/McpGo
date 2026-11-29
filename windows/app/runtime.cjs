@@ -145,7 +145,7 @@ class Runtime {
     this.recoveryMode=recoveryMode();
     this.replacing=new Set();
     const file=path.join(userData,'tunnel-recovery-state.json'+(this.recoveryMode==='shadow'?'.shadow':''));
-    this.recoveryNewState=!fs.existsSync(file);
+    this.changedTunnelConfig=new Set();
     this.tunnelRecovery=this.recoveryMode==='legacy'?null:new TunnelRecovery({
       file,mode:this.recoveryMode,owner:()=>this.running,
       probe:channel=>this.probeRecovery(channel),
@@ -167,8 +167,11 @@ class Runtime {
     return {...e.tunnelProbe,record,pid,key};
   }
   async replaceTunnel(channel,p,allowed){
+    const localNames=this.channelNames(channel==='terminal'?'terminal':'browser').slice(0,-1);
+    const localKey=()=>this.generation+':'+localNames.map(n=>this.entries.get(n)?.child?.pid||0).join(':');
+    const dependencyKey=localKey(),guard=()=>allowed()&&localKey()===dependencyKey;
     const name=tunnelNames[channel],record=p.record;
-    const owns=()=>allowed()&&this.channelKey(channel==='terminal'?'terminal':'browser')===p.key&&this.entries.get(name)===record&&(record?.child?.pid??null)===p.pid;
+    const owns=()=>guard()&&this.channelKey(channel==='terminal'?'terminal':'browser')===p.key&&this.entries.get(name)===record&&(record?.child?.pid??null)===p.pid;
     if(!owns()||this.replacing.has(name))return false;
     this.replacing.add(name);
     try{
@@ -183,21 +186,29 @@ class Runtime {
           await new Promise(resolve=>{const done=()=>{clearTimeout(timer);child.removeListener('exit',done);resolve()};
             const timer=setTimeout(done,5000);child.once('exit',done)});
         }
-        if(!allowed()||this.entries.get(name)!==record||record.child)return true;
+        if(!guard()||this.entries.get(name)!==record||record.child)return true;
       }
-      if(!allowed()||this.entries.get(name)!==record)return false;
-      await this.launch(name,allowed);
+      if(!guard()||this.entries.get(name)!==record)return false;
+      await this.launch(name,guard);
       return true;
     }finally{this.replacing.delete(name)}
   }
   wakeRecovery(){this.tunnelRecovery?.wake()}
-  setTunnelDesired(channel,desired){
+  async setTunnelDesired(channel,desired){
     if(this.recoveryMode!=='active'||!Object.hasOwn(tunnelNames,channel))throw Error('RECOVERY_NOT_ACTIVE');
     this.tunnelRecovery.setDesired(channel,desired);
     if(!desired){
       const name=tunnelNames[channel],record=this.entries.get(name);
-      this.entries.delete(name);
-      if(record?.child?.pid)killOwnedTree(record.child.pid);
+      const child=record?.child;
+      if(child?.pid&&child.exitCode===null){
+        killOwnedTree(child.pid);
+        if(child.exitCode===null)await new Promise(resolve=>{
+          const done=()=>{clearTimeout(timer);child.removeListener('exit',done);resolve()};
+          const timer=setTimeout(done,5000);child.once('exit',done);
+        });
+        if(child.exitCode===null&&record.child===child)throw Error('TUNNEL_STOP_NOT_CONFIRMED');
+      }
+      if(this.entries.get(name)===record&&!this.tunnelRecovery.snapshot()[channel].desired)this.entries.delete(name);
     }
   }
   report() {
@@ -241,7 +252,7 @@ class Runtime {
     return {...this.readiness,terminalMcp:h.terminal.mcp,terminalTunnel:h.terminal.tunnel==='ready',
       browserMcp:h.browser.mcp,browserTunnel:h.browser.tunnel==='ready',
       chrome:h.browser.browser==='ready'?true:h.browser.browser==='failed'?false:null,
-      connectionHealth:h,history:this.healthHistory.snapshot()};
+      connectionHealth:h,history:this.healthHistory.snapshot(),recovery:this.tunnelRecovery?.snapshot()??null};
   }
   state(){const snapshot={};for(const name of ['terminal','browser','proxy','autosendBrowser','autosend','messaging','terminalTunnel','browserTunnel']){
     snapshot[name]=this.entries.get(name)?.state||'stopped';
@@ -540,13 +551,13 @@ class Runtime {
     fs.mkdirSync(this.userData,{recursive:true});
     await Promise.all(CORE_SERVICES.map(name=>this.launch(name)));
     if(this.tunnelRecovery){
-      if(this.recoveryNewState){
+      {
         for(const channel of Object.keys(tunnelNames)){
           const cred=await this.credentials(channel==='terminal'?'terminal':'browser');
           if(!this.running||generation!==this.generation)return;
-          this.tunnelRecovery.setDesired(channel,!!(cred?.id&&cred?.key));
+          this.tunnelRecovery.configure(channel,!!(cred?.id&&cred?.key),this.changedTunnelConfig.has(channel));
         }
-        this.recoveryNewState=false;
+        this.changedTunnelConfig.clear();
       }
       this.tunnelRecovery.start();
     }
@@ -588,7 +599,8 @@ class Runtime {
     this.healthTimers={};
     await Promise.all(['terminal','browser'].map(pump));
   }
-  restart(){
+  restart(changedChannels=[]){
+    for(const channel of changedChannels)if(Object.hasOwn(tunnelNames,channel))this.changedTunnelConfig.add(channel);
     this.stop();
     return this.start();
   }

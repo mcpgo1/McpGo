@@ -34,3 +34,14 @@ test('connection error is down, auth response fails closed',async()=>{
  assert.equal((await checkHealthFile(p,{fetchFn:async()=>{throw Error('socket closed')}})).health,'down');
  assert.equal((await checkHealthFile(p,{fetchFn:async u=>({status:u.endsWith('/healthz')?200:403})})).health,'auth');
 });
+test('429 Retry-After delta and HTTP date are honored by every snapshot probe',async()=>{
+ let now=1000000,calls=0;
+ const p=file('retry-after','http://127.0.0.1:47002');
+ const opts={now:()=>now,fetchFn:async()=>{calls++;return {status:429,headers:{get:()=> '45'}}}};
+ assert.equal((await checkHealthFile(p,opts)).retryAfterMs,45000);
+ now+=44000;
+ assert.equal((await checkHealthFile(p,opts)).retryAfterMs,1000);assert.equal(calls,1);
+ now+=1000;
+ opts.fetchFn=async()=>{calls++;return {status:429,headers:{get:()=>new Date(now+60000).toUTCString()}}};
+ assert.equal((await checkHealthFile(p,opts)).retryAfterMs,60000);assert.equal(calls,2);
+});

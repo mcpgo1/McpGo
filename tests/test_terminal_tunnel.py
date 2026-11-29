@@ -73,6 +73,26 @@ class TunnelLaunchAgentTests(unittest.TestCase):
                     allowed,reasons=setup.check()
                     self.assertFalse(allowed)
 
+    def test_pilot_render_selects_one_launchagent_owner_without_installing(self):
+        import importlib.util
+        import os
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location(
+            "setup_recovery_pilot", ROOT / "scripts/setup_macos.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with patch.dict(os.environ, {"MCPGO_RECOVERY_MODE": "active"}):
+            for label in ("com.chatterminalhub.tunnel", "com.mcphub.playwright.tunnel"):
+                config = mod.render(ROOT / "launchagents" / (label + ".plist"), "/opt/homebrew/bin/node")
+                self.assertFalse(config["KeepAlive"])
+                self.assertFalse(config["RunAtLoad"])
+                self.assertEqual(config["EnvironmentVariables"]["MCPGO_RECOVERY_MODE"], "active")
+            dashboard = mod.render(ROOT / "launchagents/com.mcphub.dashboard.plist", "/opt/homebrew/bin/node")
+            self.assertEqual(dashboard["EnvironmentVariables"]["MCPGO_RECOVERY_MODE"], "active")
+        with patch.dict(os.environ, {"MCPGO_RECOVERY_MODE": "shadow"}):
+            config = mod.render(ROOT / "launchagents/com.chatterminalhub.tunnel.plist", "/opt/homebrew/bin/node")
+            self.assertIsInstance(config["KeepAlive"], dict)
+
     def test_portable_template_renders_for_current_user(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location(

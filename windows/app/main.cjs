@@ -101,7 +101,12 @@ ipcMain.handle('mcpgo:save',(_event,value)=>{
  app.setLoginItemSettings({openAtLogin:v.autoStart});
  const restartNeeded=!runtime.running||runtimeConfigChanged(before,settings.load());
  runtime.browser=v.browser;
- if(restartNeeded)await runtime.restart();
+ if(restartNeeded){
+  const after=settings.load();
+  const changed=[['terminal','terminal'],['playwright','browserTunnel']].filter(([,key])=>
+    JSON.stringify(before[key]??null)!==JSON.stringify(after[key]??null)).map(([channel])=>channel);
+  await runtime.restart(changed);
+ }
  publish();diag('windows.settings.save.success',{restartNeeded});return publicStatus();
  });
  settingsSaveTail=action.catch(()=>{});
@@ -190,7 +195,7 @@ ipcMain.handle('mcpgo:onboard',(_event,action,payload)=>{
     userData:app.getPath('userData'),python:path.join(root,'python','python.exe')});
    remoteVerified=verification.verified?.terminal===true&&verification.verified?.browser===true;
   }catch{diag('windows.onboarding.remote_verification_failed')}
-  await runtime.restart();publish();
+  await runtime.restart(['terminal','playwright']);publish();
   return {ok:true,configured:true,remoteVerified};
  }
  return result;
@@ -236,6 +241,11 @@ app.whenReady().then(async()=>{
  tray.setContextMenu(Menu.buildFromTemplate([
  {label:'Открыть McpGo',click:openWindow},
  {label:'Перезапустить',click:async()=>{await settingsSaveTail;await runtime.restart()}},
+ ...(runtime.recoveryMode==='active'?['terminal','playwright'].flatMap(channel=>[true,false].map(desired=>({
+   label:(desired?'Запустить ':'Остановить ')+(channel==='terminal'?'Terminal':'Playwright')+' туннель',
+   click:()=>{const action=settingsSaveTail.then(async()=>{await runtime.setTunnelDesired(channel,desired);publish()});
+     settingsSaveTail=action.catch(e=>{diag('windows.runtime.tunnel.intent.failure',{channel,code:e.message});dialog.showErrorBox('McpGo','Не удалось подтвердить действие с туннелем. Проверьте состояние подключения.');});}
+ }))):[]),
  {type:'separator'},{label:'Выход',click:()=>{quitting=true;app.quit()}}
  ]));
  tray.on('double-click',openWindow);
