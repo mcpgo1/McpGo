@@ -28,6 +28,7 @@ test('bundle allowlists exact runtime files and not private local configuration'
  const resources=app.build.extraResources;
  const shared=resources.find(x=>x.to==='mcpgo-runtime/dashboard');
  assert.ok(shared.filter.includes('connection-health.cjs'));
+ assert.ok(shared.filter.includes('terminal-drain.cjs'));
  const terminal=resources.find(x=>x.to==='mcpgo-runtime/terminal');
  const playwright=resources.find(x=>x.to==='mcpgo-runtime/playwright');
  assert.ok(terminal&&playwright);

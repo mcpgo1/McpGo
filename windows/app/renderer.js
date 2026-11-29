@@ -124,6 +124,8 @@ function renderConnection(data){
    'Проверено '+new Date(c.checkedAt).toLocaleTimeString(),
    c.lastCallAt?'Последний успешный MCP-вызов '+new Date(c.lastCallAt).toLocaleString():'',
    c.lastBrowserAt?'Последний успешный браузерный вызов '+new Date(c.lastBrowserAt).toLocaleString():'',
+   id==='terminal-health-detail'&&Number.isInteger(data.readiness?.terminalActivity?.active_requests)?'PTY: '+data.readiness.terminalActivity.interactive_sessions+' · Запросы: '+data.readiness.terminalActivity.active_requests+' · Jobs: '+(data.readiness.terminalActivity.jobs?.active??'?'):'',
+   id==='terminal-health-detail'&&data.readiness?.terminalActivity?.lost_interactive_sessions?'Потеряны PTY: '+data.readiness.terminalActivity.lost_interactive_sessions:'',
    'Доступность в конкретном чате не проверена'].filter(Boolean).join(' · ');
  }
  const history=$('connection-history');

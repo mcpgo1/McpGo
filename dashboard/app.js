@@ -23,7 +23,7 @@ function render(data){
     const block=document.querySelector('[data-group="'+group+'"]');
     for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working||data.busy||(btn.dataset.action==='start'&&on)||(btn.dataset.action==='stop'&&!any)||(btn.dataset.action==='restart'&&!any);
   }
-  mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов':'MCP не подтверждён');
+  mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов'+(Number.isInteger(data.terminalActivity?.active_requests)?' · PTY: '+data.terminalActivity.interactive_sessions+' · Запросы: '+data.terminalActivity.active_requests+' · Jobs: '+(data.terminalActivity.jobs?.active??'?'):'')+(data.terminalActivity?.lost_interactive_sessions?' · Потеряны PTY: '+data.terminalActivity.lost_interactive_sessions:''):'MCP не подтверждён');
   mark('terminal-tunnel',fresh(h.terminal)&&h.terminal.tunnel==='ready',
     fresh(h.terminal)?(h.terminal.tunnel==='ready'?'Туннель готов':h.terminal.reason||h.terminal.tunnel):'Нет актуальной проверки',t.tunnel.running&&rec.terminal?.status==='NEEDS_ATTENTION');
   mark('playwright-browser',fresh(h.browser)&&h.browser.browser==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000,h.browser?.browser==='failed'?'Нет связи с расширением':browserOn?'Подключено':'Не подтверждено',p.browser.running&&!browserOn);

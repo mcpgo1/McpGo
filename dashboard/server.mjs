@@ -10,6 +10,7 @@ import {TunnelRecovery} from './tunnel-recovery.mjs';
 import {checkHealthFile} from './tunnel-health.mjs';
 import {mcpVersions} from './mcp-versions.mjs';
 import connectionHealth from './connection-health.cjs';
+import terminalDrain from './terminal-drain.cjs';
 import {execFile} from 'node:child_process';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -57,16 +58,16 @@ const recovery=new TunnelRecovery({
       return {health:'offline',reason:'LOCAL_MCP_BACKEND_UNAVAILABLE',pid:j.pid};
     return {...await checkHealthFile(RECOVERY_URL_FILES[target]),pid:j.pid};
   },
-  restart:async(target,observed)=>{
+  restart:async(target,observed,allowed=()=>true)=>{
     if(busy)return false;
-    const label=RECOVERY_LABELS[target],j=job(label);
+    const label=RECOVERY_LABELS[target],j=job(label),localPid=job(groups.terminal[0]).pid;
     if(!j.loaded||!agentOwned(label))return false;
     if(observed?.pid && j.pid!==observed.pid)return false;
     if(target==='playwright' && !(await alive(ports.proxy)))return false;
-    const telemetry=await connectionHealth.readTelemetry(target==='terminal'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
-    if(target==='terminal'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
+    const telemetry=target==='playwright'?await connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz'):null;
+    if(target==='terminal'?!(await terminalDrain.drainTerminal({read:()=>connectionHealth.readTelemetry('http://127.0.0.1:12848/health'),canAct:()=>!busy&&allowed()&&job(label).pid===j.pid&&localPid!=null&&job(groups.terminal[0]).pid===localPid})):
       (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0))return false;
-    if(busy||job(label).pid!==j.pid)return false;
+    if(busy||!allowed()||job(label).pid!==j.pid||!agentOwned(label)||(target==='terminal'&&job(groups.terminal[0]).pid!==localPid))return false;
     // Never restart terminal/server, job_worker, Chrome or MCP proxy here.
     call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
     return true;
@@ -204,7 +205,7 @@ async function status() {
   const hasFile = n => {try {return fs.statSync(`${keyDir}/${n}`).size>0;}catch{return false;}};
   const hasKeychain = (() => {try {execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s','com.mcphub.playwright.openai.tunnel'],{stdio:'ignore',timeout:2500});return true;}catch{return false;}})();
   const configured=hasFile('tunnel.id') && (hasFile('tunnel.key') || hasKeychain);
-  return {installationRoot:ROOT,busy,mcpVersions:mcpVersions(ROOT),recovery:recovery.snapshot(),connectionHealth:health,connectionHistory:healthHistory.snapshot(),terminal:{oneshot:terminal[0],tunnel:terminal[1]},playwright:{browser:browser[0],proxy:browser[1],tunnel:browser[2],backend,proxyReady:proxy,mcpReady,browserSession,configured,extension:extensionStatus()},updatedAt:new Date().toISOString()};
+  return {installationRoot:ROOT,busy,mcpVersions:mcpVersions(ROOT),recovery:recovery.snapshot(),connectionHealth:health,connectionHistory:healthHistory.snapshot(),terminal:{oneshot:terminal[0],tunnel:terminal[1]},terminalActivity:evidence.th?{active_requests:evidence.th.active_requests,interactive_sessions:evidence.th.interactive_sessions,jobs:evidence.th.jobs,lost_interactive_sessions:evidence.th.lost_interactive_sessions}:null,playwright:{browser:browser[0],proxy:browser[1],tunnel:browser[2],backend,proxyReady:proxy,mcpReady,browserSession,configured,extension:extensionStatus()},updatedAt:new Date().toISOString()};
 }
 function load(label) {
   if(label===TUNNEL_LABEL) ensureTerminalTunnel();
@@ -314,8 +315,8 @@ const server = http.createServer(async (req,res)=>{
         const terminal=groups.terminal.map(job),browser=groups.playwright.map(job);
         const e=await collectHealth(terminal,browser,true);
         const local=group==='terminal'?e.tm:e.bm,tunnel=group==='terminal'?e.tt:e.bt;
-        const inUse=group==='terminal'?e.th?.active!==0||e.th?.interactive_sessions!==0:!e.bh?.browserQueue||e.bh.browserQueue.active||e.bh.browserQueue.waiting>0;
-        if(!local||inUse||tunnel==='auth'||tunnel==='throttled'||!j.loaded||!agentOwned(label)||job(label).pid!==j.pid)
+        const inUse=group==='terminal'?!(await terminalDrain.drainTerminal({read:()=>connectionHealth.readTelemetry('http://127.0.0.1:12848/health'),canAct:()=>job(label).pid===j.pid&&terminal[0].pid!=null&&job(groups.terminal[0]).pid===terminal[0].pid})):!e.bh?.browserQueue||e.bh.browserQueue.active||e.bh.browserQueue.waiting>0;
+        if(!local||inUse||tunnel==='auth'||tunnel==='throttled'||!j.loaded||!agentOwned(label)||job(label).pid!==j.pid||(group==='terminal'&&job(groups.terminal[0]).pid!==terminal[0].pid))
           throw Error('Туннель нельзя безопасно переподключить. Проверьте авторизацию, MCP и активные задачи.');
         call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
         healthEvidence={key:null,checkedAt:null};

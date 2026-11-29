@@ -60,7 +60,7 @@ SOURCES = {
     "autosend": ["server.mjs", "core.mjs", "delivery.mjs", "browser-client.mjs", "browser-health.mjs", "preview-check.mjs", "schedule.mjs", "smart-continuation.mjs",
                  "chat-state.mjs", "guarded-send.mjs", "browser-events.mjs",
                  "conversation-fsm.mjs", "stream-monitor.mjs", "reconciliation.mjs"],
-    "dashboard": ["connection-health.cjs", "server.mjs", "mcp-health.mjs", "tunnel-recovery.mjs",
+    "dashboard": ["connection-health.cjs", "terminal-drain.cjs", "server.mjs", "mcp-health.mjs", "tunnel-recovery.mjs",
                   "tunnel-health.mjs", "mcp-versions.mjs", "index.html", "style.css", "app.js"],
     "launchers": ["browser.mjs", "tunnel.mjs"],
     "onboarding": ["cli.py", "setup_engine.py", "browser_compat.py", "runtime_provision.py", "diagnostics.py"],

@@ -6,6 +6,7 @@ const {spawn,spawnSync}=require('node:child_process');
 const {record:diag,register,scrub}=require('./diagnostics.cjs');
 const sourceHealth=path.resolve(__dirname,'../../dashboard/connection-health.cjs');
 const connectionHealth=require(fs.existsSync(sourceHealth)?sourceHealth:path.join(process.resourcesPath,'mcpgo-runtime/dashboard/connection-health.cjs'));
+const terminalDrain=require(path.join(path.dirname(fs.existsSync(sourceHealth)?sourceHealth:path.join(process.resourcesPath,'mcpgo-runtime/dashboard/connection-health.cjs')),'terminal-drain.cjs'));
 
 const ENDPOINTS=Object.freeze({terminal:12848,browser:8931,autosendBrowser:8932,proxy:8940,autosend:8972,messaging:8971});
 const CORE_SERVICES=Object.freeze(['terminal','browser','proxy','autosendBrowser','autosend','messaging']);
@@ -167,7 +168,7 @@ class Runtime {
     return {...this.readiness,terminalMcp:h.terminal.mcp,terminalTunnel:h.terminal.tunnel==='ready',
       browserMcp:h.browser.mcp,browserTunnel:h.browser.tunnel==='ready',
       chrome:h.browser.browser==='ready'?true:h.browser.browser==='failed'?false:null,
-      connectionHealth:h,history:this.healthHistory.snapshot()};
+      connectionHealth:h,terminalActivity:this.healthEvidence?.key===['terminal','terminalTunnel','browser','proxy','browserTunnel'].map(n=>this.entries.get(n)?.child?.pid||0).join(':')&&this.healthEvidence?.th?{active_requests:this.healthEvidence.th.active_requests,interactive_sessions:this.healthEvidence.th.interactive_sessions,jobs:this.healthEvidence.th.jobs,lost_interactive_sessions:this.healthEvidence.th.lost_interactive_sessions}:null,history:this.healthHistory.snapshot()};
   }
   state(){const snapshot={};for(const name of ['terminal','browser','proxy','autosendBrowser','autosend','messaging','terminalTunnel','browserTunnel']){
     snapshot[name]=this.entries.get(name)?.state||'stopped';
@@ -430,20 +431,20 @@ class Runtime {
     record.timer=setTimeout(()=>this.launch(name),wait);
     this.report();
   }
-  async recoverTunnel(name,{manual=false}={}){
+  async recoverTunnel(name,{manual=false,allowed=()=>true}={}){
     if(!['terminalTunnel','browserTunnel'].includes(name)||!this.running)return false;
     const record=this.entries.get(name);
     if(!record?.child||record.child.exitCode!==null)return false;
-    const pid=record.child.pid,e=this.healthEvidence||{};
+    const pid=record.child.pid,e=this.healthEvidence||{},generation=this.generation,localPid=this.entries.get('terminal')?.child?.pid;
     const local=name==='terminalTunnel'?e.t:e.b,health=name==='terminalTunnel'?e.tt:e.bt;
     const key=['terminal','terminalTunnel','browser','proxy','browserTunnel'].map(n=>this.entries.get(n)?.child?.pid||0).join(':');
     if(e.key!==key||!local||!connectionHealth.fresh(e.checkedAt,Date.now())||health==='auth'||health==='throttled')return false;
     if(!manual&&health!=='down')return false;
-    const telemetry=await connectionHealth.readTelemetry(name==='terminalTunnel'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
-    const busy=name==='terminalTunnel'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
+    const telemetry=name==='browserTunnel'?await connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz'):null;
+    const busy=name==='terminalTunnel'?!(await terminalDrain.drainTerminal({read:()=>connectionHealth.readTelemetry('http://127.0.0.1:12848/health'),canAct:()=>allowed()&&this.running&&this.generation===generation&&this.entries.get(name)===record&&record.child?.pid===pid&&localPid!=null&&this.entries.get('terminal')?.child?.pid===localPid})):
       (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0);
     if(busy)return false;
-    if(this.entries.get(name)!==record||record.child?.pid!==pid)return false;
+    if(!allowed()||!this.running||this.generation!==generation||this.entries.get(name)!==record||record.child?.pid!==pid||(name==='terminalTunnel'&&this.entries.get('terminal')?.child?.pid!==localPid))return false;
     diag(this.userData,'windows.runtime.tunnel.recover',{service:name,manual});
     killOwnedTree(pid);return true;
   }
