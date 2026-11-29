@@ -119,8 +119,8 @@ test('MCP readiness rejects a mere HTTP listener and missing required tools',asy
  const mock=async(_url,opts)=>{
   const request=JSON.parse(opts.body);
   assert.equal(opts.headers['mcp-method'],request.method);
-  return {ok:true,text:async()=>JSON.stringify({result:{resultType:'complete',
-   supportedVersions:['2026-07-28'],tools:[{name:'browser_tabs'}]}})};
+  return {ok:true,text:async()=>JSON.stringify({jsonrpc:'2.0',id:request.id,result:{resultType:'complete',
+   supportedVersions:['2026-07-28'],_meta:{'io.modelcontextprotocol/serverInfo':{name:'fake',version:'1'}},tools:[{name:'browser_tabs'}]}})};
  };
  assert.equal(await mcpReady(url,['browser_tabs'],mock),true);
  assert.equal(await mcpReady(url,['browser_snapshot'],mock),false);
@@ -136,22 +136,50 @@ test('Tunnel readiness validates loopback URL and both health endpoints',async t
  assert.equal(await tunnelReady(file,async()=>({status:200})),true);
 });
 
-test('Windows readiness drops on Chrome disconnect without a PID change',t=>{
+test('Windows readiness drops on Chrome disconnect without a PID change',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcpgo-health-state-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const agent=new Runtime({resourceRoot:root,userData:root,nodeExecutable:process.execPath,credentials:async()=>null});
  const names=['terminal','terminalTunnel','browser','proxy','browserTunnel'];
  names.forEach((name,i)=>agent.entries.set(name,{child:{pid:i+1,exitCode:null}}));
  const now=Date.now();
- agent.healthEvidence={key:'1:2:3:4:5',checkedAt:now,t:true,b:true,tt:'ready',bt:'ready',
-  bh:{browser:'connected',transport:'ready',lastConnectedAt:new Date(now).toISOString()}};
+ let browser='connected';
+ agent.collectChannel=async channel=>({mcp:true,tunnel:'ready',backend:true,proxy:true,
+   telemetry:channel==='browser'?{browser,transport:'ready',browserQueue:{active:false,waiting:0,blocked:false,quarantined:false},lastConnectedAt:new Date(now).toISOString()}:null});
+ await Promise.all(['terminal','browser'].map(c=>agent.snapshots.refresh(c)));
  assert.equal(agent.connectionState().browser.state,'ready');
- agent.healthEvidence.bh.browser='degraded';
+ browser='degraded';
+ await agent.snapshots.refresh('browser');
  assert.equal(agent.connectionState().browser.state,'degraded');
  assert.equal(agent.readinessState().chrome,false);
  assert.equal(agent.connectionState().terminal.state,'ready');
- agent.healthEvidence.bh.browser='connected';
+ browser='connected';
  agent.entries.get('browser').child.pid=99;
  assert.equal(agent.connectionState().browser.state,'unknown');
  assert.equal(agent.readinessState().chrome,null);
+ assert.equal(agent.connectionState().terminal.state,'ready');
+});
+
+test('Windows Overview reads independent completed snapshots; proxy restart and quarantine never affect terminal',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcpgo-health-channels-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const agent=new Runtime({resourceRoot:root,userData:root,nodeExecutable:process.execPath,credentials:async()=>null});
+ ['terminal','terminalTunnel','browser','proxy','browserTunnel'].forEach((n,i)=>agent.entries.set(n,{child:{pid:i+1,exitCode:null}}));
+ let probes=0,quarantined=false;
+ agent.collectChannel=async channel=>{probes++;return {mcp:true,tunnel:'ready',backend:true,proxy:true,
+  telemetry:channel==='browser'?{browser:'connected',transport:'ready',lastConnectedAt:new Date().toISOString(),
+    browserQueue:{active:false,waiting:0,blocked:quarantined,quarantined}}:null}};
+ await Promise.all(['terminal','browser'].map(c=>agent.snapshots.refresh(c)));
+ const before=agent.readinessState().connectionHealth.terminal;
+ agent.entries.get('proxy').child.pid=123;
+ assert.equal(agent.readinessState().connectionHealth.browser.state,'unknown');
+ assert.deepEqual(agent.readinessState().connectionHealth.terminal,before);
+ assert.equal(probes,2);
+ quarantined=true;
+ await agent.snapshots.refresh('browser');
+ const h=agent.readinessState().connectionHealth;
+ assert.equal(h.browser.reason,'BROWSER_QUEUE_QUARANTINED');
+ assert.equal(h.browser.state,'degraded');
+ assert.deepEqual(h.terminal,before);
+ assert.equal(probes,3);
 });

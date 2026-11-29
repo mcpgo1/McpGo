@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
-const {app,BrowserWindow,Tray,Menu,ipcMain,safeStorage,nativeImage,shell,dialog,clipboard}=require('electron');
+const {app,BrowserWindow,Tray,Menu,ipcMain,safeStorage,nativeImage,shell,dialog,clipboard,powerMonitor}=require('electron');
 const {Runtime,assertTunnelId,runtimePaths,terminalEndpoint}=require('./runtime.cjs');
 const {checkTunnelDoctor}=require('./wizard-doctor.cjs');
 const {readSkill,textForChat}=require('./skills.cjs');
@@ -230,6 +230,7 @@ app.whenReady().then(async()=>{
    path.join(root,'windows','vendor','node','node.exe'),browser:settings.public().browser,
  credentials:target=>target==='playwrightExtension'?settings.extensionToken():
   settings.credential(target==='browser'?'browserTunnel':'terminal'),onChange:publish});
+ powerMonitor.on('resume',()=>runtime.wakeRecovery());
  openWindow();
  tray=new Tray(nativeImage.createFromPath(iconPath()).resize({width:16,height:16}));
  tray.setContextMenu(Menu.buildFromTemplate([

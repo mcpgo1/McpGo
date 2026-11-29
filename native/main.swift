@@ -125,6 +125,7 @@ struct ConnectionChannel: Decodable {
     let mcp: Bool
     let tunnel: String
     let browser: String?
+    let browserReason: String?
     let lastBrowserAt: Double?
     let lastCallAt: Double?
     func fresh(_ now: Date = Date()) -> Bool {
@@ -143,9 +144,15 @@ struct ConnectionChannel: Decodable {
     }
     var detail: String {
         guard fresh() else { return "Нет актуальной проверки" }
+        if browserReason == "BROWSER_QUEUE_QUARANTINED" { return "Очередь Playwright в карантине: исход действия неизвестен" }
+        if browserReason == "BROWSER_QUEUE_BLOCKED" { return "Очередь Playwright заблокирована" }
         switch reason {
         case "SERVICE_STOPPED": return "Служба остановлена"
         case "LOCAL_MCP_UNAVAILABLE": return "Локальный MCP не отвечает"
+        case "LOCAL_MCP_BACKEND_UNAVAILABLE": return "Backend или прокси Playwright не отвечает"
+        case "BROWSER_QUEUE_QUARANTINED": return "Очередь Playwright в карантине: исход действия неизвестен"
+        case "BROWSER_QUEUE_BLOCKED": return "Очередь Playwright заблокирована"
+        case "BROWSER_QUEUE_UNCONFIRMED": return "Нет данных очереди Playwright"
         case "TUNNEL_AUTH": return "Требуется авторизация туннеля"
         case "TUNNEL_DOWN": return "Туннель не отвечает"
         case "TUNNEL_STARTING": return "Туннель не готов"
