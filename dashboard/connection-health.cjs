@@ -115,13 +115,14 @@ class HealthSnapshots {
 }
 function snapshotHealth(channel,running,data,now=Date.now(),failedAt=null){
   const d=data??{};
-  return {...evaluate({running,mcp:d.mcp,tunnel:d.tunnel,checkedAt:d.checkedAt,
+  const result=evaluate({running,mcp:d.mcp,tunnel:d.tunnel,checkedAt:d.checkedAt,
     backend:channel==='browser'&&data?d.backend===true:d.backend,proxy:channel==='browser'&&data?d.proxy===true:d.proxy,queue:channel==='browser'&&d.telemetry?.browserQueue?{
       active:d.telemetry.browserQueue.active===true,waiting:Number.isFinite(d.telemetry.browserQueue.waiting)?d.telemetry.browserQueue.waiting:null,
       blocked:d.telemetry.browserQueue.blocked===true,quarantined:d.telemetry.browserQueue.quarantined===true}:null,
     lastCallAt:d.telemetry?.lastSuccessfulCallAt,
-    browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now),
-    generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null,
+    browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now);
+  if(result.state==='auth'&&['TUNNEL_REGION_RESTRICTED','TUNNEL_AUTH_REQUIRED'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;
+  return {...result,generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null,
     lastTunnelPollAt:d.tunnelProbe?.lastPollAt??null,tunnelReason:d.tunnelProbe?.reason??null};
 }
 async function readTelemetry(url,fetchImpl=fetch){

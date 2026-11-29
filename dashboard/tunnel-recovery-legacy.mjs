@@ -22,7 +22,7 @@ function readRecord(file) {
       return [t,{...blank(a.desired),...a,attempts:a.attempts.filter(x=>Number.isFinite(x))}];
     }));
   } catch(e) {
-    if(e.code==='ENOENT')return Object.fromEntries(TARGETS.map(t=>[t,blank()]));
+    if(e.code==='ENOENT')return Object.fromEntries(TARGETS.map(t=>[t,{...blank(),intentSource:"new"}]));
     // Corrupt records must not trigger automated restarts.
     return Object.fromEntries(TARGETS.map(t=>[t,{...blank(),status:'NEEDS_ATTENTION',lastProblem:'STATE_UNREADABLE'}]));
   }
@@ -51,9 +51,9 @@ export class TunnelRecovery {
       ...this.targets[t],attempts:this.targets[t].attempts.length
     }]));
   }
-  setDesired(target,desired) {
+  setDesired(target,desired,intentSource="explicit") {
     if(!TARGETS.includes(target)||typeof desired!=='boolean')throw Error('INVALID_TARGET');
-    const next={...this.targets,[target]:blank(desired)};
+    const next={...this.targets,[target]:{...blank(desired),intentSource}};
     persist(this.file,next);
     this.targets=next;
   }

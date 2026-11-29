@@ -79,26 +79,28 @@ for(const [id,mode] of [['skill-copy-chat','chat'],['skill-copy-raw','raw']]){
 }
 $('skill-open').addEventListener('click',()=>window.mcpgo.skillOpen(selectedSkill)
  .catch(error=>{$('skills-feedback').textContent=error.message}));
-function updateSummary(status,readiness={}){
- const h=readiness.connectionHealth||{};
- const fresh=c=>Number.isFinite(c?.checkedAt)&&Date.now()>=c.checkedAt&&Date.now()-c.checkedAt<=30000;
- const terminal=fresh(h.terminal)&&h.terminal.state==='ready';
- const browser=fresh(h.browser)&&h.browser.state==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000;
- const count=Number(terminal)+Number(browser);
+const presentation=globalThis.McpGoConnectionPresentation;
+let receivedAt=null;
+function channelView(data,channel,now=Date.now()){
+ const readiness=data.readiness||{},recovery=data.recovery||readiness.recovery||{};
+ const browser=channel==='browser';
+ return presentation.project(readiness.connectionHealth?.[channel],browser?(recovery.playwright||recovery.browser):recovery.terminal,
+  browser?(data.browserTunnel?.configured===true&&data.playwrightExtension?.configured!==false):data.terminal?.configured,now,receivedAt);
+}
+function updateSummary(data){
+ const terminal=channelView(data,'terminal'),browser=channelView(data,'browser');
+ const count=Number(terminal.state==='ready')+Number(browser.state==='ready');
  $('active-count').textContent=String(count);
  $('summary-count').textContent=count+' / 2';
- $('summary-message').textContent=count===2?'Локальная готовность подтверждена':
-  count===1?'Одна система готова':'Нет подтверждённого подключения';
+ $('summary-message').textContent=count===2?'Локальная готовность подтверждена':count===1?'Одна система готова':'Нет подтверждённого подключения';
  $('connection-dot').classList.toggle('is-online',count>0);
- for(const [id,ready,parts] of [
-  ['terminal-pill',terminal,[status.terminal,status.terminalTunnel]],
-  ['browser-pill',browser,[status.browser,status.proxy,status.browserTunnel]]
- ]){
-  const pill=$(id),partial=parts.some(value=>value==='running');
-  const health=id==='terminal-pill'?h.terminal:h.browser;
-  pill.textContent=ready?'Локально готов':health?.state==='auth'?'Авторизация':partial?'Не подтверждено':'Остановлен';
-  pill.classList.toggle('is-running',ready);
-  pill.classList.toggle('is-partial',!ready&&partial);
+ for(const [id,view] of [['terminal-pill',terminal],['browser-pill',browser]]){
+  const pill=$(id);
+  const recover=$(id==='terminal-pill'?'recover-terminal-tunnel':'recover-browser-tunnel');
+  if(recover)recover.disabled=!view.canRecover;
+  pill.textContent=view.label;
+  pill.classList.toggle('is-running',view.state==='ready');
+  pill.classList.toggle('is-partial',!['ready','stopped','unconfigured'].includes(view.state));
  }
 }
 $('refresh-status').addEventListener('click',async()=>{
@@ -115,32 +117,19 @@ const healthLabels={ready:'Готов',down:'Недоступен',starting:'О�
 const reasonLabels={SERVICE_STOPPED:'Служба остановлена',HEALTH_STALE:'Данные устарели',LOCAL_MCP_UNAVAILABLE:'MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',BROWSER_QUEUE_UNCONFIRMED:'Нет данных очереди Playwright',TUNNEL_AUTH:'Ошибка авторизации',TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_UNMONITORED:'Нет проверки туннеля',TUNNEL_THROTTLED:'Ограничение запросов',BROWSER_CONNECTION_FAILED:'Нет связи с расширением',BROWSER_NOT_RECENTLY_VERIFIED:'Браузер давно не проверялся',BROWSER_TELEMETRY_UNAVAILABLE:'Нет данных браузера'};
 function renderConnection(data){
  const h=data.readiness?.connectionHealth||{};
- for(const [id,c] of [['terminal-health-detail',h.terminal],['browser-health-detail',h.browser]]){
-  const el=$(id);if(!el)continue;
-  if(!c||!Number.isFinite(c.checkedAt)||Date.now()-c.checkedAt>30000||Date.now()<c.checkedAt){el.textContent='Статус неизвестен: нет актуальной проверки';continue}
-  el.textContent=['MCP: '+(c.mcp?'готов':'не готов'),'Туннель: '+(healthLabels[c.tunnel]||'не подтверждён'),
-   c.browser?'Расширение: '+(healthLabels[c.browser]||'не подтверждено'):'',
-   c.backend===null||c.backend===undefined?'':'Backend: '+(c.backend?'готов':'не готов'),
-   c.browserReason&&c.browserReason!==c.reason?(reasonLabels[c.browserReason]||c.browserReason):'',
-
-   c.reason?(reasonLabels[c.reason]||c.reason):'Локальная готовность подтверждена',
-   'Проверено '+new Date(c.checkedAt).toLocaleTimeString(),
-   c.lastCallAt?'Последний успешный MCP-вызов '+new Date(c.lastCallAt).toLocaleString():'',
-   c.lastBrowserAt?'Последний успешный браузерный вызов '+new Date(c.lastBrowserAt).toLocaleString():'',
-   id==='terminal-health-detail'&&Number.isInteger(data.readiness?.terminalActivity?.active_requests)?'PTY: '+data.readiness.terminalActivity.interactive_sessions+' · Запросы: '+data.readiness.terminalActivity.active_requests+' · Jobs: '+(data.readiness.terminalActivity.jobs?.active??'?'):'',
-   id==='terminal-health-detail'&&data.readiness?.terminalActivity?.lost_interactive_sessions?'Потеряны PTY: '+data.readiness.terminalActivity.lost_interactive_sessions:'',
-   'Доступность в конкретном чате не проверена'].filter(Boolean).join(' · ');
+ for(const [id,channel] of [['terminal-health-detail','terminal'],['browser-health-detail','browser']]){
+  const el=$(id);if(el){const view=channelView(data,channel),activity=data.readiness?.terminalActivity;el.textContent=presentation.detail(view)+(channel==='terminal'&&!['stale','unconfigured','stopped'].includes(view.state)&&activity?.lost_interactive_sessions?' · Потеряны PTY: '+activity.lost_interactive_sessions:'');}
  }
  const history=$('connection-history');
  if(history)history.textContent=(data.readiness?.history||[]).slice(-8).reverse().map(e=>new Date(e.at).toLocaleString()+' · '+(e.channel==='terminal'?'Terminal':'Playwright')+' · '+(reasonLabels[e.reason]||healthLabels[e.state]||e.state)).join('\n')||'Нет событий';
  for(const [id,field,c] of [['state-terminal','terminal',h.terminal],['state-terminalTunnel','terminalTunnel',h.terminal],['state-browser','browser',h.browser],['state-proxy','proxy',h.browser],['state-browserTunnel','browserTunnel',h.browser]]){
   const el=$(id);if(!el)continue;
-  const fresh=c&&Number.isFinite(c.checkedAt)&&Date.now()>=c.checkedAt&&Date.now()-c.checkedAt<=30000;
+  const fresh=c&&Number.isFinite(c.checkedAt)&&Date.now()>=c.checkedAt&&Date.now()<=(c.expiresAt??c.checkedAt+30000)&&Date.now()-receivedAt<=30000;
   const status=!fresh?'Не проверено':field.endsWith('Tunnel')?(healthLabels[c.tunnel]||'Не подтверждён'):field==='browser'?(healthLabels[c.browser]||'Не подтверждён'):c.mcp?'MCP готов':'MCP не готов';
   el.textContent=status;el.className=fresh&&(field.endsWith('Tunnel')?c.tunnel==='ready':field==='browser'?c.browser==='ready'&&Date.now()-c.lastBrowserAt<=300000:c.mcp)?'ok':'warn';
  }
 }
-setInterval(()=>{if(lastOverview){updateSummary(lastOverview.status||{},lastOverview.readiness||{});renderConnection(lastOverview)}},1000);
+setInterval(()=>{if(lastOverview){updateSummary(lastOverview);renderConnection(lastOverview)}},1000);
 function render(data) {
  if(!initialized){
   $('terminal-id').value=data.terminal.id||'';
@@ -151,9 +140,9 @@ function render(data) {
   if(!data.terminal?.id || !data.browserTunnel?.id)navigate('onboarding');
   else if(!data.terminal?.configured||!data.browserTunnel?.configured)navigate('onboarding');
  }
- lastOverview=data;
+ lastOverview=data;receivedAt=Date.now();
  syncWizardIds(data);
- updateSummary(data.status||{},data.readiness||{});
+ updateSummary(data);
  const diagnostic=$('connection-diagnostic'),r=data.readiness||{};
  if(diagnostic)diagnostic.textContent=[
   'Terminal MCP: '+(r.terminalMcp?'готов':'не подтверждён'),
@@ -191,7 +180,15 @@ for(const [id,name] of [['recover-terminal-tunnel','terminalTunnel'],['recover-b
  try{if(!window.confirm('Переподключить только туннель? Текущий сетевой вызов может быть прерван.'))return;render(await window.mcpgo.recoverTunnel(name));message('Переподключаем туннель…')}catch(e){message(e.message,true)}
 };
 window.mcpgo.status().then(data=>{render(data);message('Локальные сервисы запускаются автоматически.')})
-  .catch(e=>message(e.message,true));
+  .catch(e=>{
+    if(!lastOverview){const view=presentation.project(null,null,null);
+      for(const channel of ['terminal','browser']){
+       $(channel+'-pill').textContent=view.label;
+       $(channel+'-health-detail').textContent=presentation.detail(view);
+       $(channel==='terminal'?'recover-terminal-tunnel':'recover-browser-tunnel').disabled=true;
+      }
+    }message(e.message,true);
+  });
 $('settings').addEventListener('submit',async event=>{
  event.preventDefault();
  const button=event.currentTarget.querySelector('button[type=submit]');button.disabled=true;

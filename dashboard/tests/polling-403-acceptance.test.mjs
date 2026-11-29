@@ -58,6 +58,7 @@ test(mode+': real loopback HTTP 200, live poller 403: independent overview and r
  await snapshots.refresh('browser');
  const overview=connectionHealth.snapshotHealth('browser',true,snapshots.read('browser'),now);
  assert.equal(overview.state,'auth');
+ assert.equal(overview.reason,'TUNNEL_REGION_RESTRICTED');
  assert.equal(overview.lastSuccessAt,before);
  assert.equal(overview.lastTunnelPollAt,before);
  for(let i=0;i<3;i++){await recovery.tick();now+=1000}
