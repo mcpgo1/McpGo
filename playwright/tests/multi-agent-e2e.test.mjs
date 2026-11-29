@@ -96,6 +96,7 @@ test('3 identical-named ChatGPT clients automatically own unique tabs and safely
  const sessions=await Promise.all([a.init(),b.init(),c.init()]);
  assert.equal(new Set(sessions).size,3,'distinct opaque transport identities');
  assert.equal(upstreamInitializes,1,'only one backend session and Chrome connection');
+ assert.equal((await a.tool('browser_tabs',{action:'select',index:0})).status,200);
  const nav=await a.tool('browser_navigate',{url:'https://a.example'});
  assert.equal(nav.status,200,JSON.stringify(nav.result));
  const aList=payload(await a.tool('mcpgo_tab_handle',{action:'list'}));

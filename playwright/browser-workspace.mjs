@@ -27,6 +27,7 @@ export class BrowserWorkspaceRegistry {
       const id=this.byId.keys().next().value;this.drop(id);
     }
   }
+  reset(){this.byId.clear();this.byAgent.clear();}
   drop(id){
     const entry=this.byId.get(id);
     this.byId.delete(id);

@@ -1,5 +1,6 @@
 import {sameChatGPTConversation} from './chatgpt-url.mjs';
 import {McpSseResultReader,responseMessage,transformMcpResponse} from './mcp-response.mjs';
+import {ExecutionFence,markExecutionComplete} from './execution-fence.mjs';
 import {BrowserActionQueue} from './browser-queue.mjs';
 import {PAGE_INSPECT_TOOL,planPageInspection,lowAccessibilitySignal,visualSnapshotArgs} from './page-inspection.mjs';
 import {validateToolProfile,filterTools} from './tool-profiles.mjs';
@@ -116,12 +117,72 @@ async function ensurePrivatePlaywright(){
 const browserQueue=new BrowserActionQueue({
  waitMs:process.env.NODE_ENV==='test'?Number(process.env.MCPGO_TEST_QUEUE_WAIT_MS||12000):12000
 });
+const executionFence=new ExecutionFence(BACKEND_PORT);
+try{if(executionFence.pending())browserQueue.quarantine();}catch{browserQueue.quarantine();}
+const EXECUTION_MS=55000, PRECHECK_MS=15000;
 const browserQueueStatus=()=>browserQueue.status();
-const acquireBrowserLock=opts=>browserQueue.acquire(opts);
+const acquireBrowserLock=async opts=>{
+ if(opts.signal?.aborted)throw Error('BROWSER_QUEUE_CLIENT_GONE');
+ if(browserQueue.status().quarantined){
+  await browserQueue.recover(async()=>{
+   const token=executionFence.pending();
+   if(!token||!executionFence.proved(token)||!sharedSessionId)return false;
+   const isolated=executionFence.isolated(token);
+   if(isolated){
+    // A controlled isolation also invalidates all in-memory ownership.
+    expireSession(sharedSessionId);
+    await ensurePrivatePlaywright();
+   }
+   const probeToken=executionFence.advance(token);
+   const payload={jsonrpc:'2.0',id:'recovery-'+randomUUID(),method:'tools/call',
+    params:{name:'browser_tabs',arguments:{action:'list'},_meta:{mcpgoExecutionFence:probeToken}}};
+   let answer;
+   try{answer=await rawUpstreamRequest(payload,{'mcp-session-id':sharedSessionId},'POST',PRECHECK_MS);}
+   catch(e){browserSession.recordBrowserEvent('outcome_unknown');throw e;}
+   browserSession.recordBrowserResult(answer);
+   if(isExpired(answer))expireSession(sharedSessionId);
+   if(answer.status!==200||answer.message?.error||answer.message?.result?.isError||
+      browserTransportFailedFromTabList(answer)||!extractMcpToolText(answer).includes('### Result')){
+    // A completed but unsuccessful check is not a recovery. Require new
+    // isolation evidence instead of an unbounded loop of checks.
+    executionFence.removeMarkers(probeToken);
+    return false;
+   }
+   agentTabs.refresh(extractMcpToolText(answer));
+   executionFence.clear(probeToken);
+   return true;
+  });
+ }
+ return browserQueue.acquire(opts);
+};
 
 // Always scope requests to the upstream session. Do not leak downstream
 // session IDs from different MCP clients into the shared Chrome backend.
-function upstreamRequest(payload, headers={}, method='POST', timeout=12000) {
+async function upstreamRequest(payload, headers={}, method='POST', timeout=12000, clientGone=()=>false) {
+  const parsed=Buffer.isBuffer(payload)?JSON.parse(payload.toString('utf8')):payload;
+  if(parsed?.method!=='tools/call')return rawUpstreamRequest(payload,headers,method,timeout);
+  let token;
+  try{
+    token=executionFence.begin();
+    const wire={...parsed,params:{...parsed.params,_meta:{mcpgoExecutionFence:token}}};
+    const reply=await rawUpstreamRequest(wire,headers,method,timeout);
+    if(reply.status===200&&reply.message||isExpired(reply)){
+      if(clientGone()&&reply.status===200){
+        markExecutionComplete(token,executionFence.root);
+        browserSession.recordBrowserEvent('outcome_unknown');browserQueue.quarantine();
+        throw Error('Downstream lost before response');
+      }
+      executionFence.clear(token);
+      return reply;
+    }
+    throw Error('Unproved browser execution response');
+  }catch(e){
+    browserSession.recordBrowserEvent('outcome_unknown');
+    browserQueue.quarantine();
+    throw e;
+  }
+}
+function rawUpstreamRequest(payload, headers={}, method='POST', timeout=12000) {
   return new Promise((resolve,reject) => {
     const data=Buffer.isBuffer(payload)?payload:Buffer.from(JSON.stringify(payload));
     let requestId=null,metric='upstream:other';
@@ -196,6 +257,7 @@ function expireSession(expected=sharedSessionId){
   cachedInit=null;
   if(browserSession.status().mcp!=='unavailable')browserSession.markMcpUnavailable();
   agentTabs.reset();
+  workspaces.reset();
 }
 async function initializeOnce(payload,protocolVersion){
   if(cachedInit && sharedSessionId)return cachedInit;
@@ -367,7 +429,7 @@ async function tabSnapshot(headers,{track=true,deadlineAt=Infinity}={}){
   try{
     response=await upstreamRequest({jsonrpc:'2.0',id:'mcpgo-tab-lease-read',
       method:'tools/call',params:{name:'browser_tabs',arguments:{action:'list'}}},headers,'POST',
-      Math.max(1,Math.min(12000,deadlineAt-Date.now())));
+      Math.max(1,Math.min(PRECHECK_MS,deadlineAt-Date.now())));
     browserSession.recordBrowserResult(response);
   }catch(e){
     // A previous tab inspection may still be running on the shared active tab.
@@ -376,6 +438,7 @@ async function tabSnapshot(headers,{track=true,deadlineAt=Infinity}={}){
     browserQueue.quarantine();
     throw e;
   }
+  if(isExpired(response))expireSession(headers['mcp-session-id']);
   if(response.status!==200 || browserTransportFailedFromTabList(response))return null;
   const text=extractMcpToolText(response);
   if(!text.includes('### Result'))return null;
@@ -401,7 +464,7 @@ async function verifyActiveUrl(headers,expected,deadlineAt=Infinity){
  let answer;
  try{answer=await upstreamRequest({jsonrpc:'2.0',id:'mcpgo-scope-check',method:'tools/call',
   params:{name:'browser_evaluate',arguments:{function:'() => ({url: location.href})'}}},headers,'POST',
-  Math.max(1,Math.min(12000,deadlineAt-Date.now())));
+  Math.max(1,Math.min(PRECHECK_MS,deadlineAt-Date.now())));
  }catch(e){
   browserSession.recordBrowserEvent('outcome_unknown');
   browserQueue.quarantine();
@@ -547,7 +610,7 @@ const server = http.createServer(async (req,res) => {
       return error(res,409,'WORKSPACE_ID_REQUIRED: call mcpgo_workspace first and reuse workspace_id',data.id);
     const isToolRequest=req.method==='POST'&&data?.method==='tools/call';
     let workspaceId=null,workspaceWasResumed=false;
-    if(isToolRequest){
+    if(isToolRequest&&!['mcpgo_action_status','mcpgo_browser_status'].includes(data.params?.name)){
       const argumentsValue=data.params?.arguments||{};
       if(!argumentsValue||typeof argumentsValue!=='object'||Array.isArray(argumentsValue))
         return error(res,400,'Invalid browser tool arguments',data?.id??null);
@@ -610,7 +673,7 @@ const server = http.createServer(async (req,res) => {
       data.params.arguments?.action : data?.params?.name==='browser_tabs' ?
       data.params.arguments?.action : data?.params?.name?.replace(/^browser_/, '')||'other';
     // One wall-clock budget, including queue wait and tab verification.
-    const deadlineAt=requestReceivedAt+Number(process.env.MCPGO_BROWSER_ACTION_BUDGET_MS||60000);
+    const deadlineAt=requestReceivedAt+Number(process.env.MCPGO_BROWSER_ACTION_BUDGET_MS||120000);
     const remaining=()=>Math.max(0,deadlineAt-Date.now());
     const lockAbort=new AbortController();
     res.once('close',()=>lockAbort.abort());
@@ -633,6 +696,8 @@ const server = http.createServer(async (req,res) => {
      // Never dispatch queued actions after the requesting client vanished.
      if(res.destroyed||remaining()===0)
        return error(res,429,'Browser action deadline exceeded before dispatch',data?.id??null);
+     if(workspaceId&&!workspaces.lookup(workspaceId))
+       return error(res,409,'UNKNOWN_OR_EXPIRED_WORKSPACE: obtain a new workspace and explicitly confirm a tab',data?.id??null);
      const name=data?.params?.name;
      const dispatchData=res.mcpModern?stripModernParams(data):data;
      // workspace_id belongs to our proxy, not the upstream Playwright schema.
@@ -745,8 +810,9 @@ const server = http.createServer(async (req,res) => {
         // tab under the serialized browser lock. Never guess the ambiguous
         // current tab's identity or send actions to it.
         if(owned && owned.id!==snapshot.currentHandle){
+          if(res.destroyed||remaining()===0)return error(res,429,'Browser client gone before tab selection',data?.id??null);
           const select=await upstreamRequest({jsonrpc:'2.0',id:'mcpgo-agent-select',method:'tools/call',
-            params:{name:'browser_tabs',arguments:{action:'select',index:owned.index}}},headers,'POST',12000);
+            params:{name:'browser_tabs',arguments:{action:'select',index:owned.index}}},headers,'POST',Math.max(1,Math.min(PRECHECK_MS,deadlineAt-Date.now())));
           if(select.status!==200)return error(res,503,'Could not restore agent tab',data?.id??null);
           snapshot=await tabSnapshot(headers,{deadlineAt});
           if(!snapshot||snapshot.currentHandle!==owned.id)
@@ -759,10 +825,8 @@ const server = http.createServer(async (req,res) => {
           decision.reason==='TAB_OWNED_BY_ANOTHER_AGENT'?
             ownershipConflict(agentTabs.owner(snapshot.currentHandle),agent,{mode:scope.mode,tool:name}):
             decision.reason,data?.id??null);
-        if(agent && !agentTabs.owner(snapshot.currentHandle)){
-          const claimed=agentTabs.claim(agent,snapshot.currentHandle);
-          if(!claimed.ok)return error(res,409,claimed.reason,data?.id??null);
-        }
+        if(agent && !agentTabs.owner(snapshot.currentHandle))
+          return error(res,409,'TAB_CONFIRMATION_REQUIRED: explicitly select or claim a tab',data?.id??null);
         preTab=snapshot.currentHandle;
         preTabIndex=agentTabs.identities.resolve(preTab)?.index??null;
       }catch(e){return error(res,503,e instanceof BrowserReconnectError?e.code:'Agent tab verification unavailable',data?.id??null);}
@@ -779,14 +843,6 @@ const server = http.createServer(async (req,res) => {
      try{same=await verifyActiveUrl(headers,expected,deadlineAt)}catch{}
      if(!same)return error(res,409,'Active Chrome tab does not match expected URL. No action dispatched.',data?.id??null);
     }
-     if(actionId){
-      if(typeof actionId!=='string')return error(res,400,'Invalid action ID',data?.id??null);
-      let receipt;
-      try{receipt=actionGuard.claim(actionId,name,args)}
-      catch{return error(res,400,'Invalid browser action ID or receipt store',data?.id??null)}
-      if(!receipt.claimed)
-       return error(res,409,'Browser action already dispatched or unknown. Use mcpgo_action_status; never replay.',data?.id??null);
-     }
     if(isBrowserCall){
       try{browserSession.beforeBrowserCall();}
       catch(e){
@@ -796,12 +852,20 @@ const server = http.createServer(async (req,res) => {
     }
     // Never dispatch a modifying tool if its owner already disconnected or
     // the end-to-end action budget has been consumed by tab prechecks.
-    if(res.destroyed||remaining()===0)
+    if(res.destroyed||(isBrowserCall?remaining()<EXECUTION_MS:remaining()===0))
       return error(res,429,'Browser action expired or client disconnected before dispatch',data?.id??null);
+     if(actionId){
+      if(typeof actionId!=='string')return error(res,400,'Invalid action ID',data?.id??null);
+      let receipt;
+      try{receipt=actionGuard.claim(actionId,name,args)}
+      catch{return error(res,400,'Invalid browser action ID or receipt store',data?.id??null)}
+      if(!receipt.claimed)
+       return error(res,409,'Browser action already dispatched or unknown. Use mcpgo_action_status; never replay.',data?.id??null);
+     }
     let upstream;
     const executionStarted=Date.now();
     try{upstream=await upstreamRequest(forwardedBody,headers,req.method,
-      Math.max(1,Math.min(data?.method==='tools/call'?40000:12000,remaining())))}
+      Math.max(1,Math.min(data?.method==='tools/call'?EXECUTION_MS:12000,remaining())),()=>res.destroyed)}
     catch(e){
       if(actionId)actionGuard.finish(actionId,'unknown',null);
       // Even a read-only upstream request can still be operating on the
@@ -810,7 +874,7 @@ const server = http.createServer(async (req,res) => {
       if(isBrowserCall||isTabHandleCall||isTabLeaseCall){
         browserSession.recordBrowserEvent('outcome_unknown');
         browserQueue.quarantine();
-        return error(res,503,'BROWSER_ACTION_OUTCOME_UNKNOWN: no replay; restart controlled browser session after verifying outcome',data?.id??null);
+        return error(res,503,'BROWSER_ACTION_OUTCOME_UNKNOWN: no replay; wait for verified execution completion and a read-only recovery check',data?.id??null);
       }
       throw e;
     }finally{recordLatency('stage_execution',Date.now()-executionStarted,0)}
@@ -846,7 +910,7 @@ const server = http.createServer(async (req,res) => {
         return error(res,503,'BROWSER_ACTION_OUTCOME_UNKNOWN: visual fallback interrupted',data?.id??null);
       }
     }
-    if(actionId)actionGuard.finish(actionId,upstream.status===200?'completed':'unknown',upstream.status);
+    if(actionId)actionGuard.finish(actionId,upstream.status===200&&!res.destroyed?'completed':'unknown',upstream.status);
     if(isBrowserCall)browserSession.recordBrowserResult(upstream);
     if(isBrowserCall&&upstream.status===200&&!browserTransportFailedFromTabList(upstream)){
       if(tabs?.action==='list')agentTabs.refresh(extractMcpToolText(upstream));
@@ -872,11 +936,11 @@ const server = http.createServer(async (req,res) => {
     }
     if(isExpired(upstream)){
       expireSession(oldSession);
-      if(req.method!=='POST'||!safeToRetry(data))
-        return error(res,409,'MCP session expired; action not replayed. Reconnect and verify outcome.',data?.id??null);
+      if(req.method!=='POST'||isBrowserCall||!safeToRetry(data))
+        return error(res,409,'MCP session expired; action not replayed. Call mcpgo_workspace without old ID, then explicitly select or claim a tab.',data?.id??null);
       try{
         const sid=await ensureSessionAfterExpiry(data,oldSession);
-        upstream=await upstreamRequest(forwardedBody,{'mcp-session-id':sid},req.method,data?.method==='tools/call'?40000:12000);
+        upstream=await upstreamRequest(forwardedBody,{'mcp-session-id':sid},req.method,data?.method==='tools/call'?EXECUTION_MS:12000);
         if(isBrowserCall)browserSession.recordBrowserResult(upstream);
       }catch{return error(res,502,'MCP session recovery failed',data?.id??null);}
     }
@@ -897,6 +961,23 @@ const server = http.createServer(async (req,res) => {
           'content-length':String(output.length),'cache-control':'no-store'});
         return res.end(output);
       }catch{return error(res,502,'Failed to sanitize tools/list response',data?.id??null);}
+    }
+    if(isBrowserCall&&agent&&upstream.status===200){
+      const redact=text=>{let tabSection=!!tabs;return text.split(/\r?\n/).filter(line=>{
+        if(/^### /.test(line))tabSection=/^### (?:Open tabs|Tabs)(?:\s|$)/i.test(line)||(!!tabs&&/^### Result/.test(line));
+        if(!tabSection)return true;
+        const index=line.match(/^\s*-\s*(\d+):\s*/);
+        if(!index)return true;
+        const handle=agentTabs.byIndex(Number(index[1]));
+        const owner=handle&&agentTabs.owner(handle);
+        return !owner||owner===agent;
+      }).join('\n');};
+      upstream={...upstream,body:transformMcpResponse(upstream.body,
+        String(upstream.headers['content-type']||'application/json'),msg=>{
+          if(!Array.isArray(msg?.result?.content))return msg;
+          return {...msg,result:{...msg.result,content:msg.result.content.map(c=>
+            c.type==='text'&&typeof c.text==='string'?{...c,text:redact(c.text)}:c)}};
+        })};
     }
     let responseBody=upstream.body;
     if(upstream.status===200&&((isToolRequest&&workspaceId)||res.mcpModern)){
