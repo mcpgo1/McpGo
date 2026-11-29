@@ -6,51 +6,122 @@ const crypto=require('node:crypto');
 const FRESH_MS=30000, BROWSER_FRESH_MS=300000;
 const fresh=(at,now,ttl=FRESH_MS)=>Number.isFinite(at)&&at<=now&&now-at<=ttl;
 function browserEvidence(telemetry,now=Date.now(),failedAt=null){
-  if(!telemetry)return {state:'unknown',reason:'BROWSER_TELEMETRY_UNAVAILABLE',lastConnectedAt:null};
-  const last=Date.parse(telemetry.lastConnectedAt||'');
-  if(Number.isFinite(failedAt)&&(!Number.isFinite(last)||last<=failedAt))return {state:'failed',reason:'BROWSER_CONNECTION_FAILED',lastConnectedAt:Number.isFinite(last)?last:null};
+  const last=Date.parse(telemetry?.lastConnectedAt||'');
+  const evidence=(state,reason)=>({state,reason,lastConnectedAt:Number.isFinite(last)?last:null});
+  const queue=telemetry?.browserQueue;
+  if(queue?.quarantined===true)return evidence('failed','BROWSER_QUEUE_QUARANTINED');
+  if(queue?.blocked===true)return evidence('failed','BROWSER_QUEUE_BLOCKED');
+  if(Number.isFinite(failedAt)&&(!Number.isFinite(last)||last<=failedAt))return evidence('failed','BROWSER_CONNECTION_FAILED');
+  if(!telemetry)return evidence('unknown','BROWSER_TELEMETRY_UNAVAILABLE');
   if(telemetry.browser==='degraded'||telemetry.transport==='unavailable')
-    return {state:'failed',reason:'BROWSER_CONNECTION_FAILED',lastConnectedAt:Number.isFinite(last)?last:null};
-  if(telemetry.browser==='connected'&&fresh(last,now,BROWSER_FRESH_MS))
-    return {state:'ready',reason:null,lastConnectedAt:last};
-  return {state:'unknown',reason:'BROWSER_NOT_RECENTLY_VERIFIED',lastConnectedAt:Number.isFinite(last)?last:null};
+    return evidence('failed','BROWSER_CONNECTION_FAILED');
+  if(telemetry.browser==='connected'&&telemetry.transport==='ready'&&fresh(last,now,BROWSER_FRESH_MS)){
+    if(typeof queue?.blocked!=='boolean'||typeof queue?.quarantined!=='boolean')
+      return evidence('unknown','BROWSER_QUEUE_UNCONFIRMED');
+    return evidence('ready',null);
+  }
+  return evidence('unknown','BROWSER_NOT_RECENTLY_VERIFIED');
 }
-function evaluate({running,mcp,tunnel,browser,checkedAt,lastCallAt},now=Date.now()){
+function evaluate({running,mcp,tunnel,browser,backend,proxy,queue,checkedAt,lastCallAt},now=Date.now()){
   const current=fresh(checkedAt,now);
   let state='ready',reason=null;
   if(!running){state='stopped';reason='SERVICE_STOPPED'}
   else if(!current){state='unknown';reason='HEALTH_STALE'}
+  else if(backend===false||proxy===false){state='degraded';reason='LOCAL_MCP_BACKEND_UNAVAILABLE'}
   else if(mcp!==true){state='degraded';reason='LOCAL_MCP_UNAVAILABLE'}
   else if(tunnel!=='ready'){state=tunnel==='auth'?'auth':tunnel==='unmonitored'?'unknown':'degraded';reason='TUNNEL_'+String(tunnel||'UNKNOWN').toUpperCase()}
   else if(browser&&browser.state!=='ready'){state=browser.state==='failed'?'degraded':'unknown';reason=browser.reason}
   return {state,reason,checkedAt:checkedAt||null,mcp:current&&mcp===true,tunnel:current?tunnel||'unknown':'unknown',
-    browser:browser?current?browser.state:'unknown':null,lastBrowserAt:browser?.lastConnectedAt??null,
+    backend:current?backend??null:null,proxy:current?proxy??null:null,queue:current?queue??null:null,
+    browser:browser?current?browser.state:'unknown':null,browserReason:current?browser?.reason??null:null,lastBrowserAt:browser?.lastConnectedAt??null,
     lastCallAt:Number.isFinite(lastCallAt)?lastCallAt:null,
     // A local MCP tool call cannot prove which ChatGPT conversation invoked it.
     chatgpt:'unverified'};
 }
-async function probeMcp(url,required,fetchImpl=fetch){
-  try{
-    const parsed=new URL(url);
-    if(parsed.protocol!=='http:'||parsed.hostname!=='127.0.0.1'||parsed.username||parsed.password)return false;
-    const protocol='2026-07-28';
-    for(const method of ['server/discover','tools/list']){
-      const params={_meta:{'io.modelcontextprotocol/protocolVersion':protocol,
-        'io.modelcontextprotocol/clientCapabilities':{},'io.modelcontextprotocol/clientInfo':{name:'McpGo-Readiness',version:'1.0.0'}}};
-      const res=await fetchImpl(url,{method:'POST',redirect:'error',headers:{
-        'content-type':'application/json','accept':'application/json, text/event-stream',
-        'mcp-protocol-version':protocol,'mcp-method':method},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),
-        signal:AbortSignal.timeout(4000)});
-      if(!res.ok)return false;
-      const txt=await res.text();
-      const reply=JSON.parse(txt.trim().startsWith('{')?txt:txt.split(/\r?\n/).find(x=>x.startsWith('data: '))?.slice(6));
-      if(reply.error||reply.result?.resultType!=='complete')return false;
-      if(method==='server/discover'&&!reply.result.supportedVersions?.includes(protocol))return false;
-      if(method==='tools/list'&&(!required.every(name=>reply.result.tools?.some(t=>t.name===name))||
-        (required.includes('browser_tabs')&&reply.result.tools?.some(t=>t.name==='browser_run_code_unsafe'))))return false;
+// SSE dispatches whole events, not individual data lines. Only a matching
+// JSON-RPC complete result is evidence; notifications and progress are not.
+async function decodeMcpResponse(text,id,contentType){
+  const {parseMcpMessages}=await import('../playwright/mcp-response.mjs');
+  const frames=parseMcpMessages(text,contentType);
+  let complete;
+  for(const frame of frames){
+    if(frame?.jsonrpc!=='2.0'||frame.id!==id||frame.method)continue;
+    if(frame.error)throw Error('MCP response error');
+    if(frame.result?.resultType==='complete'){
+      if(complete)throw Error('Duplicate MCP result');
+      complete=frame.result;
     }
-    return true;
-  }catch{return false}
+  }
+  if(!complete)throw Error('No matching complete MCP response');
+  return complete;
+}
+async function requireMcp(url,required,fetchImpl=fetch){
+  const parsed=new URL(url);
+  if(parsed.protocol!=='http:'||parsed.hostname!=='127.0.0.1'||parsed.username||parsed.password)throw Error('Invalid local MCP URL');
+  const protocol='2026-07-28';
+  let id=0;
+  for(const method of ['server/discover','tools/list']){
+    const params={_meta:{'io.modelcontextprotocol/protocolVersion':protocol,
+      'io.modelcontextprotocol/clientCapabilities':{},'io.modelcontextprotocol/clientInfo':{name:'McpGo-Readiness',version:'1.0.0'}}};
+    const res=await fetchImpl(url,{method:'POST',redirect:'error',headers:{
+      'content-type':'application/json','accept':'application/json, text/event-stream',
+      'mcp-protocol-version':protocol,'mcp-method':method},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params}),
+      signal:AbortSignal.timeout(4000)});
+    if(!res.ok)throw Error(method+' HTTP '+res.status);
+    const result=await decodeMcpResponse(await res.text(),id,res.headers?.get('content-type')||undefined);
+    if(method==='server/discover'&&(!result.supportedVersions?.includes(protocol)||!result._meta?.['io.modelcontextprotocol/serverInfo']))throw Error('MCP discovery invalid');
+    if(method==='tools/list'&&(!required.every(name=>result.tools?.some(t=>t.name===name))||
+      (required.includes('browser_tabs')&&result.tools?.some(t=>t.name==='browser_run_code_unsafe'))))throw Error('MCP tools/list invalid');
+  }
+  return true;
+}
+async function probeMcp(...args){try{return await requireMcp(...args)}catch{return false}}
+
+// Independent single-flight channels. Every read observes identity, so a PID
+// change immediately invalidates the old evidence even before the next probe.
+class HealthSnapshots {
+  constructor(identity,collect,clock=Date.now){
+    this.identity=identity;this.collect=collect;this.clock=clock;
+    this.channels={terminal:{generation:0},browser:{generation:0}};
+  }
+  invalidate(channel){
+    const state=this.channels[channel];
+    state.generation++;state.snapshot=null;state.flight=null;
+  }
+  sync(channel,key=this.identity(channel)){
+    const state=this.channels[channel];
+    if(state.key!==key){this.invalidate(channel);state.key=key;}
+    return state;
+  }
+  read(channel,key){return this.sync(channel,key).snapshot??null}
+  refresh(channel){
+    const state=this.sync(channel);
+    if(state.flight)return state.flight;
+    const generation=state.generation;
+    const flight=Promise.resolve().then(()=>this.collect(channel)).then(value=>{
+      const current=this.sync(channel);
+      if(current.generation!==generation)return null;
+      const now=this.clock(),previous=current.snapshot;
+      const healthy=value.mcp===true&&value.tunnel==='ready'&&
+        (channel==='terminal'||value.backend===true&&value.proxy===true&&browserEvidence(value.telemetry,now,value.failedAt).state==='ready');
+      return current.snapshot=Object.freeze({...value,checkedAt:now,expiresAt:now+FRESH_MS,generation,
+        lastSuccessAt:healthy?now:previous?.lastSuccessAt??null});
+    }).finally(()=>{
+      if(state.flight===flight)state.flight=null;
+    });
+    state.flight=flight;
+    return flight;
+  }
+}
+function snapshotHealth(channel,running,data,now=Date.now(),failedAt=null){
+  const d=data??{};
+  return {...evaluate({running,mcp:d.mcp,tunnel:d.tunnel,checkedAt:d.checkedAt,
+    backend:channel==='browser'&&data?d.backend===true:d.backend,proxy:channel==='browser'&&data?d.proxy===true:d.proxy,queue:channel==='browser'&&d.telemetry?.browserQueue?{
+      active:d.telemetry.browserQueue.active===true,waiting:Number.isFinite(d.telemetry.browserQueue.waiting)?d.telemetry.browserQueue.waiting:null,
+      blocked:d.telemetry.browserQueue.blocked===true,quarantined:d.telemetry.browserQueue.quarantined===true}:null,
+    lastCallAt:d.telemetry?.lastSuccessfulCallAt,
+    browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now),
+    generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null};
 }
 async function readTelemetry(url,fetchImpl=fetch){
   try{
@@ -101,4 +172,4 @@ class HealthHistory {
   }
   snapshot(){return this.events.slice(-20)}
 }
-module.exports={evaluate,browserEvidence,fresh,probeMcp,tunnelHealth,readTelemetry,HealthHistory,FRESH_MS,BROWSER_FRESH_MS};
+module.exports={HealthSnapshots,snapshotHealth,decodeMcpResponse,requireMcp,evaluate,browserEvidence,fresh,probeMcp,tunnelHealth,readTelemetry,HealthHistory,FRESH_MS,BROWSER_FRESH_MS};
