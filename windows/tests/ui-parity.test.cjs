@@ -42,8 +42,9 @@ test('Windows UI still declares all renderer control IDs and two system status c
  for(const name of ['terminal','terminalTunnel','browser','proxy','browserTunnel','autosendBrowser','autosend','messaging'])
   assert.ok(ids.has('state-'+name),'Missing status: '+name);
  assert.ok(ids.has('terminal-pill') && ids.has('browser-pill'));
- assert.match(renderer,/fresh\(h\.terminal\)&&h\.terminal\.state==='ready'/);
- assert.match(renderer,/fresh\(h\.browser\)&&h\.browser\.state==='ready'/);
+ assert.match(renderer,/presentation\.project\(readiness\.connectionHealth/);
+ assert.match(renderer,/channelView\(data,'terminal'\),browser=channelView\(data,'browser'\)/);
+ assert.match(renderer,/pill\.classList\.toggle\('is-running',view\.state==='ready'\)/);
 });
 test('sidebar tools use fixed allowlisted Electron handlers, not renderer filesystem access',()=>{
  const main=read('windows/app/main.cjs');

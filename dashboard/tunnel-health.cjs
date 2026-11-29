@@ -1,5 +1,6 @@
 const fs=require('node:fs');
 const {assessPolling,readMetrics}=require('./polling-evidence.cjs');
+const retryDeadlines=new Map();
 
 async function checkHealthFile(file,{fetchFn=fetch,timeoutMs=2500,polling,now=Date.now}={}) {
   let urlString;
@@ -19,10 +20,22 @@ async function checkHealthFile(file,{fetchFn=fetch,timeoutMs=2500,polling,now=Da
     !['/',''].includes(url.pathname)||url.search||url.hash)
     return {health:'unmonitored',reason:'UNSAFE_HEALTH_URL'};
   const base='http://127.0.0.1:'+url.port;
+  const old=retryDeadlines.get(file);
+  if(old?.base===base&&old.until>now())
+    return {health:'throttled',reason:'RATE_LIMITED',retryAfterMs:old.until-now()};
+  retryDeadlines.delete(file);
+  const throttle=response=>{
+    const result=throttled(response,now());
+    if(Number.isFinite(result.retryAfterMs)&&result.retryAfterMs>0){
+      if(retryDeadlines.size>=128)retryDeadlines.delete(retryDeadlines.keys().next().value);
+      retryDeadlines.set(file,{base,until:now()+result.retryAfterMs});
+    }
+    return result;
+  };
   try {
     const live=await fetchFn(base+'/healthz',{redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
     if(live.status===401||live.status===403)return {health:'auth'};
-    if(live.status===429)return throttled(live);
+    if(live.status===429)return throttle(live);
     if(live.status!==200)return {health:'down',reason:'HEALTHZ_UNAVAILABLE'};
     const ready=await fetchFn(base+'/readyz',{redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
     if(ready.status===200){
@@ -36,16 +49,16 @@ async function checkHealthFile(file,{fetchFn=fetch,timeoutMs=2500,polling,now=Da
       }catch{return {health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE'}}
     }
     if(ready.status===401||ready.status===403)return {health:'auth'};
-    if(ready.status===429)return throttled(ready);
+    if(ready.status===429)return throttle(ready);
     // During startup or network failure, the process is live: never restart
     // immediately. The controller provides a lengthy grace period.
     return {health:'starting',reason:'READYZ_NOT_READY'};
   } catch {return {health:'down',reason:'HEALTH_REQUEST_FAILED'}}
 }
 
-function throttled(response){
+function throttled(response,now){
   const value=response.headers?.get?.('retry-after')?.trim();
-  const delay=value&&/^\d+$/.test(value)?Number(value)*1000:value?Date.parse(value)-Date.now():NaN;
+  const delay=value&&/^\d+$/.test(value)?Number(value)*1000:value?Date.parse(value)-now:NaN;
   return {health:'throttled',reason:'RATE_LIMITED',...(Number.isFinite(delay)?{retryAfterMs:Math.max(0,delay)}:{})};
 }
 module.exports={checkHealthFile};

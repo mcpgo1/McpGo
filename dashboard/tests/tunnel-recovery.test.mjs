@@ -97,3 +97,118 @@ test('rate-limited tunnel does not restart',async()=>{
  assert.equal(e.recovery.snapshot().terminal.lastProblem,'RATE_LIMITED');
  assert.deepEqual(e.calls,[]);
 });
+
+function controlled(label,overrides={}){
+ let time=1000000,next=0,network='online';
+ const timers=new Map(),calls=[],probes=[];
+ const health={terminal:{health:'ready'},playwright:{health:'ready'}};
+ const file=path.join(root,label+'.json');
+ const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve()};
+ const recovery=new TunnelRecovery({file,now:()=>time,random:()=>0,network:()=>network,
+  setTimer:(fn,delay)=>{const id=++next;timers.set(id,{fn,at:time+delay});return id},
+  clearTimer:id=>timers.delete(id),
+  probe:async t=>{probes.push(t);return health[t]},
+  restart:async(t,p,allowed)=>{if(!allowed())return false;calls.push(t);return true},
+  ...overrides});
+ return {recovery,health,file,calls,probes,timers,flush,now:()=>time,
+  setNetwork:value=>{network=value},
+  advance:async ms=>{const end=time+ms;for(;;){
+    await flush();
+    const item=[...timers.entries()].sort((a,b)=>a[1].at-b[1].at)[0];
+    if(!item||item[1].at>end)break;
+    time=item[1].at;timers.delete(item[0]);item[1].fn();
+  }time=end;await flush()}};
+}
+test('Stop invalidates an in-flight probe before it can restart; persisted intent survives reopen',async()=>{
+ let release;
+ const e=controlled('late-stop',{probe:()=>new Promise(r=>release=r)});
+ e.recovery.setDesired('terminal',true);
+ const pending=e.recovery.tick();await e.flush();
+ e.recovery.setDesired('terminal',false);release({health:'down',exited:true});await pending;
+ assert.deepEqual(e.calls,[]);
+ assert.equal(e.recovery.snapshot().terminal.status,'STOPPED_BY_USER');
+ const again=new TunnelRecovery({file:e.file,probe:async()=>({health:'down',exited:true}),restart:async()=>assert.fail('stopped')});
+ await again.tick();assert.equal(again.snapshot().terminal.desired,false);
+});
+test('adapter rechecks intent and owner after a drain; reservation is persisted before the effect',async()=>{
+ let release,entered=false,owner=true,actions=0,e;
+ e=controlled('drain-owner',{
+  owner:()=>owner,probe:async()=>({health:'down',exited:true}),
+  restart:async(_t,_p,allowed)=>{
+   assert.equal(JSON.parse(fs.readFileSync(e.file,'utf8')).targets.terminal.attempts.length,1);
+   entered=true;await new Promise(r=>release=r);
+   if(!allowed())return false;actions++;return true;
+  }});
+ e.recovery.setDesired('terminal',true);
+ const p=e.recovery.tick();await e.flush();assert.equal(entered,true);
+ owner=false;e.recovery.setDesired('terminal',false);release();await p;
+ assert.equal(actions,0);assert.equal(e.recovery.snapshot().terminal.desired,false);
+});
+test('one owner handles concurrent exit and health; slow terminal never holds browser',async()=>{
+ let release,terminalChecks=0,e;
+ e=controlled('single-flight',{probe:async t=>{
+  if(t==='playwright')return {health:'ready'};
+  terminalChecks++;if(terminalChecks===1)return new Promise(r=>release=r);
+  return {health:'down',exited:true};
+ }});
+ e.recovery.setDesired('terminal',true);e.recovery.setDesired('playwright',true);
+ e.recovery.start();await e.flush();
+ assert.equal(e.recovery.snapshot().playwright.status,'CONNECTED');
+ e.recovery.exited('terminal');e.recovery.exited('terminal');e.recovery.wake();
+ await e.flush();assert.equal(terminalChecks,1);
+ release({health:'down',exited:true});await e.flush();
+ assert.deepEqual(e.calls,[],'pre-wake evidence cannot act');
+ await e.advance(0);assert.deepEqual(e.calls,['terminal']);
+ assert.equal(e.recovery.snapshot().terminal.attempts,1);
+ e.recovery.stop();assert.equal(e.timers.size,0);
+});
+test('503 waits while process lives; confirmed exit immediately enters same budget',async()=>{
+ const e=controlled('503-exit');e.recovery.setDesired('terminal',true);
+ e.health.terminal={health:'starting'};e.recovery.start();await e.advance(200000);
+ assert.equal(e.recovery.snapshot().terminal.status,'NEEDS_ATTENTION');assert.deepEqual(e.calls,[]);
+ e.health.terminal={health:'down',exited:true};
+ e.recovery.exited('terminal');await e.flush();
+ assert.deepEqual(e.calls,['terminal']);assert.equal(e.recovery.snapshot().terminal.attempts,1);
+ e.recovery.stop();
+});
+test('Retry-After holds the recovery budget; auth remains latched through offline and exit',async()=>{
+ const e=controlled('rate-auth');e.recovery.setDesired('terminal',true);
+ e.health.terminal={health:'throttled',retryAfterMs:45000};
+ e.recovery.start();await e.flush();const count=e.probes.length;
+ e.health.terminal={health:'down',exited:true};e.recovery.exited('terminal');await e.advance(44000);
+ assert.equal(e.probes.length,count);assert.deepEqual(e.calls,[]);
+ e.health.terminal={health:'auth'};await e.advance(1000);
+ assert.equal(e.recovery.snapshot().terminal.status,'AUTH_REQUIRED');
+ e.health.terminal={health:'offline'};await e.advance(5000);
+ e.health.terminal={health:'down',exited:true};e.recovery.exited('terminal');await e.flush();
+ assert.equal(e.recovery.snapshot().terminal.status,'AUTH_REQUIRED');assert.deepEqual(e.calls,[]);
+ e.health.terminal={health:'ready'};await e.advance(5000);
+ assert.equal(e.recovery.snapshot().terminal.status,'CONNECTED');e.recovery.stop();
+});
+test('return from offline starts fresh probe without spending budget while disconnected',async()=>{
+ const e=controlled('network-return');e.recovery.setDesired('terminal',true);
+ e.setNetwork('');e.health.terminal={health:'down',exited:true};
+ e.recovery.start();await e.advance(120000);
+ assert.equal(e.recovery.snapshot().terminal.status,'OFFLINE');assert.deepEqual(e.calls,[]);
+ e.setNetwork('online-again');e.recovery.wake();await e.flush();
+ assert.equal(e.probes.length,1);assert.deepEqual(e.calls,['terminal']);e.recovery.stop();
+});
+test('shadow has no process effects; explicit stop survives configured settings changes',async()=>{
+ const e=controlled('shadow',{mode:'shadow'});e.recovery.configure('terminal',true);
+ e.health.terminal={health:'down',exited:true};await e.recovery.tick();
+ assert.equal(e.recovery.snapshot().terminal.lastProblem,'SHADOW_WOULD_RESTART');assert.deepEqual(e.calls,[]);
+ e.recovery.setDesired('terminal',false);e.recovery.configure('terminal',true,true);
+ assert.equal(e.recovery.snapshot().terminal.desired,false);
+ const r=new TunnelRecovery({file:e.file,probe:async()=>assert.fail('stopped'),restart:async()=>assert.fail('stopped')});
+ r.configure('terminal',false);r.configure('terminal',true,true);await r.tick();
+ assert.equal(r.snapshot().terminal.desired,false);
+});
+test('budget for a permanently exited process remains exhausted across app reload',async()=>{
+ const e=controlled('persistent-budget');e.recovery.setDesired('terminal',true);
+ e.health.terminal={health:'down',exited:true};e.recovery.start();await e.advance(600000);
+ assert.equal(e.calls.length,6);assert.equal(e.recovery.snapshot().terminal.lastProblem,'RETRY_BUDGET_EXHAUSTED');
+ e.recovery.stop();
+ const r=new TunnelRecovery({file:e.file,network:()=> 'online',now:()=>e.now()+3600000,
+  probe:async()=>({health:'down',exited:true}),restart:async()=>assert.fail('exhausted')});
+ await r.tick();assert.equal(r.snapshot().terminal.lastProblem,'RETRY_BUDGET_EXHAUSTED');
+});

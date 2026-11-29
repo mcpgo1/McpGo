@@ -51,8 +51,16 @@ function agentOwned(label){
 const mode=recoveryMode();
 function exclusiveAgent(label){
   if(!agentOwned(label))return false;
-  try{return execFileSync('/usr/libexec/PlistBuddy',['-c','Print :KeepAlive',path.join(AGENTS,label+'.plist')],
-    {encoding:'utf8',timeout:3500,stdio:['ignore','pipe','ignore']}).trim()==='false'}catch{return false}
+  try{
+    const plist=path.join(AGENTS,label+'.plist');
+    const read=key=>execFileSync('/usr/libexec/PlistBuddy',['-c','Print :'+key,plist],
+      {encoding:'utf8',timeout:3500,stdio:['ignore','pipe','ignore']}).trim();
+    if(read('KeepAlive')!=='false'||read('RunAtLoad')!=='false'||read('EnvironmentVariables:MCPGO_RECOVERY_MODE')!=='active')return false;
+    const j=job(label);
+    // A changed plist is not proof of a changed loaded LaunchAgent. Only
+    // agents bootstrapped with the active marker can be managed by this owner.
+    return !j.loaded||j.recoveryMode==='active';
+  }catch{return false}
 }
 const recoveryOptions={
   file:RECOVERY_FILE,
@@ -70,7 +78,7 @@ const recoveryOptions={
   restart:async(target,observed,allowed=()=>true)=>{
     if(busy&&!observed?.manual)return false;
     const label=RECOVERY_LABELS[target],j=job(label);
-    if(!j.loaded||!agentOwned(label)||(mode==='active'&&!exclusiveAgent(label)))return false;
+    if(!agentOwned(label)||(mode==='active'?!exclusiveAgent(label):!j.loaded))return false;
     if(observed && Object.hasOwn(observed,'pid') && j.pid!==observed.pid)return false;
     if(!(await alive(target==='playwright'?ports.proxy:12848)))return false;
     const channel=target==='terminal'?'terminal':'browser',localPid=job(groups.terminal[0]).pid;
@@ -81,6 +89,11 @@ const recoveryOptions={
     }
     if((busy&&!observed?.manual)||!allowed()||channelKey(target==='terminal'?'terminal':'browser')!==observed.key||job(label).pid!==j.pid||!agentOwned(label)||(mode==='active'&&!exclusiveAgent(label)))return false;
     // Never restart terminal/server, job_worker, Chrome or MCP proxy here.
+    if(!j.loaded){
+      if(!allowed()||job(label).loaded)return false;
+      call(['bootstrap',DOMAIN,path.join(AGENTS,label+'.plist')]);
+      if(!allowed()||!exclusiveAgent(label)||job(label).running)return true;
+    }
     call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
     return true;
   }
@@ -143,7 +156,8 @@ function job(label) {
   try {
     const out = call(['print', `${DOMAIN}/${label}`]);
     const pid = out.match(/(?:^|\n)\s*pid = (\d+)/)?.[1];
-    return {loaded:true, running:!!pid, pid:pid ? Number(pid) : null};
+    return {loaded:true, running:!!pid, pid:pid ? Number(pid) : null,
+      recoveryMode:/^\s*MCPGO_RECOVERY_MODE\s*=>\s*active\s*$/m.test(out)?'active':null};
   } catch {return {loaded:false, running:false, pid:null};}
 }
 function alive(port) {
@@ -386,7 +400,7 @@ const server = http.createServer(async (req,res)=>{
   res.writeHead(200,{'content-type':mime+'; charset=utf-8','cache-control':'no-store'});
   fs.createReadStream(path.join(DIR,name)).pipe(res);
 });
-try { ensureTerminalTunnel(); } catch(e) { console.error('Tunnel agent setup:', e.message); }
+try { if(mode!=='active'||recovery.snapshot().terminal.desired)ensureTerminalTunnel(); } catch(e) { console.error('Tunnel agent setup:', e.message); }
 for(const channel of ['terminal','browser']){
   const tick=()=>{void refreshHealth(channel).catch(()=>{})};
   tick();setInterval(tick,5000).unref();

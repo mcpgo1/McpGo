@@ -183,3 +183,43 @@ test('Windows Overview reads independent completed snapshots; proxy restart and 
  assert.deepEqual(h.terminal,before);
  assert.equal(probes,3);
 });
+
+test('active Windows tunnel exit and manual recovery have one owner; no legacy timer',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcpgo-win-recovery-'));
+ const previous=process.env.MCPGO_RECOVERY_MODE;process.env.MCPGO_RECOVERY_MODE='active';
+ t.after(()=>{if(previous===undefined)delete process.env.MCPGO_RECOVERY_MODE;else process.env.MCPGO_RECOVERY_MODE=previous;fs.rmSync(root,{recursive:true,force:true})});
+ const runtime=new Runtime({resourceRoot:root,userData:path.join(root,'data'),
+  nodeExecutable:'node.exe',credentials:async()=>({id:'fixture',key:'fixture'})});
+ runtime.running=true;
+ runtime.tunnelRecovery.setDesired('terminal',true);
+ runtime.entries.set('terminal',{child:{pid:101,exitCode:null}});
+ const record={state:'exited: 1',child:null,timer:null,attempts:0};
+ runtime.entries.set('terminalTunnel',record);
+ runtime.snapshots.refresh=async()=>({mcp:true,tunnel:'down',tunnelProbe:{health:'down',exited:true}});
+ const launches=[];runtime.launch=async(name,guard)=>{assert.equal(guard(),true);launches.push(name)};
+ runtime.schedule('terminalTunnel',record);runtime.schedule('terminalTunnel',record);
+ assert.equal(record.timer,null);
+ await runtime.tunnelRecovery.tick();
+ assert.deepEqual(launches,['terminalTunnel']);
+ assert.equal(runtime.tunnelRecovery.snapshot().terminal.attempts,1);
+ assert.equal(await runtime.recoverTunnel('terminalTunnel'),false);
+ assert.equal(runtime.entries.get('terminal').child.pid,101);
+ await runtime.setTunnelDesired('terminal',false);
+ await runtime.tunnelRecovery.tick();assert.deepEqual(launches,['terminalTunnel']);
+ runtime.tunnelRecovery.stop();runtime.running=false;
+});
+
+test('Windows adapter rejects stale process identity before starting a tunnel',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcpgo-win-recovery-stale-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const runtime=new Runtime({resourceRoot:root,userData:path.join(root,'data'),
+  nodeExecutable:'node.exe',credentials:async()=>({id:'fixture',key:'fixture'})});
+ runtime.running=true;
+ runtime.entries.set('terminal',{child:{pid:101,exitCode:null}});
+ runtime.snapshots.refresh=async()=>({mcp:true,tunnel:'down',tunnelProbe:{health:'down',exited:true}});
+ const p=await runtime.probeRecovery('terminal');
+ runtime.entries.set('terminal',{child:{pid:102,exitCode:null}});
+ runtime.launch=async()=>assert.fail('stale action');
+ assert.equal(await runtime.replaceTunnel('terminal',p,()=>true),false);
+ runtime.running=false;
+});

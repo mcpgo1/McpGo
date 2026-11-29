@@ -14,7 +14,7 @@ function networkSignature(){
 function blank(desired=false) {
   return {desired,status:desired?'CHECKING':'STOPPED_BY_USER',
     failures:0,attempts:[],nextRetryAt:null,lastHealthyAt:null,notReadySince:null,
-    lastProblem:null,successes:0};
+    lastProblem:null,successes:0,configured:null,userDesired:null,exhaustedKind:null};
 }
 function readRecord(file) {
   try {
@@ -58,18 +58,30 @@ class TunnelRecovery {
   save(){persist(this.file,this.targets)}
   setDesired(t,desired,intentSource="explicit"){
     if(!TARGETS.includes(t)||typeof desired!=='boolean')throw Error('INVALID_TARGET');
+    this.update(t,{...blank(desired),configured:this.targets[t].configured,userDesired:intentSource==="explicit"?desired:null,intentSource});
+  }
+  configure(t,configured,changed=false){
+    if(!TARGETS.includes(t)||typeof configured!=='boolean')throw Error('INVALID_TARGET');
+    const s=this.targets[t];
+    if(s.lastProblem==='STATE_UNREADABLE'||(!changed&&s.configured===configured))return;
+    const userDesired=s.userDesired??(s.intentSource==="explicit"||(!s.intentSource&&s.configured===null)?s.desired:null);
+    const desired=configured&&(userDesired??true);
+    const intentSource=userDesired!==null?"explicit":configured?"migrated":"unconfigured";
+    this.update(t,{...blank(desired),configured,userDesired,intentSource});
+  }
+  update(t,state){
     const slot=this.slots[t];slot.generation++;slot.exit=false;slot.pending=false;
     this.cancel(t);
-    const next={...this.targets,[t]:{...blank(desired),intentSource}};
+    const next={...this.targets,[t]:state};
     persist(this.file,next);this.targets=next;
-    if(desired&&this.running)this.request(t);
+    if(state.desired&&this.running)this.request(t);
   }
   valid(t,g,s){return this.slots[t].generation===g&&this.targets[t]===s&&s.desired&&this.owner(t)}
   cancel(t){const slot=this.slots[t];if(slot.timer!==null)this.clearTimer(slot.timer);slot.timer=null}
   start(){if(this.running)return;this.running=true;for(const t of TARGETS)this.request(t)}
   stop(){this.running=false;for(const t of TARGETS){const slot=this.slots[t];slot.generation++;slot.pending=false;slot.exit=false;this.cancel(t)}}
   wake(){for(const t of TARGETS){const s=this.targets[t];if(!s.desired)continue;
-    s.failures=0;this.request(t)}}
+    this.slots[t].generation++;s.failures=0;this.request(t)}}
   exited(t){if(!this.targets[t]?.desired)return;this.slots[t].exit=true;this.request(t)}
   request(t){
     if(!this.running||!this.targets[t].desired)return;
@@ -84,24 +96,24 @@ class TunnelRecovery {
   run(t,manual=false){
     const slot=this.slots[t];if(slot.flight)return slot.flight;
     if(!this.targets[t].desired||!this.owner(t))return Promise.resolve();
-    const g=slot.generation,s=this.targets[t],before=s.status+':'+s.lastProblem;
+    const g=slot.generation,s=this.targets[t],before=s.status+':'+s.lastProblem+':'+s.attempts.length;
     const flight=Promise.resolve().then(()=>this.check(t,g,s,manual)).finally(()=>{
       slot.flight=null;
-      if(this.valid(t,g,s)){
+      try{if(this.valid(t,g,s)){
         this.save();
-        if(before!==s.status+':'+s.lastProblem)this.observe(t,this.snapshot()[t]);
-      }
+        if(before!==s.status+':'+s.lastProblem+':'+s.attempts.length)this.observe(t,this.snapshot()[t]);
+      }}finally{
       if(this.running&&this.targets[t].desired){
         const delay=slot.pending?0:this.interval;slot.pending=false;
         this.cancel(t);slot.timer=this.setTimer(()=>{slot.timer=null;this.request(t)},delay);
         slot.timer?.unref?.();
-      }
+      }}
     });
     slot.flight=flight;return flight;
   }
   async tick(){await Promise.all(TARGETS.map(t=>this.run(t)));return this.snapshot()}
   async check(t,g,s,manual=false){
-    const slot=this.slots[t],valid=()=>this.valid(t,g,s),allowed=()=>valid()&&this.canAct(t,manual);
+    const slot=this.slots[t],valid=()=>this.valid(t,g,s),allowed=()=>valid()&&this.canAct(t,manual)&&this.network()===network;
     if(!valid())return;
     const started=this.now();
     const network=this.network();
@@ -113,12 +125,12 @@ class TunnelRecovery {
     if(s.rateLimitedUntil>started)return;
     let p;try{p=await this.probe(t)}catch{p={health:'down',reason:'HEALTH_CHECK_FAILED'}}
     if(!valid())return;
-    const now=this.now(),exited=slot.exit||p.exited===true;
+    const now=this.now(),exited=p.exited===true||(slot.exit&&p.health!=='ready');
     slot.exit=false;
     if(p.health==='auth'){s.authBlocked=true;s.status='AUTH_REQUIRED';s.lastProblem='AUTH_REQUIRED';s.failures=0;return}
     if(p.health==='ready'&&!exited&&!manual){
       s.authBlocked=false;s.rateLimitedUntil=null;s.status='CONNECTED';s.lastHealthyAt=Number.isFinite(p.lastPollAt)?p.lastPollAt:now;s.failures=0;s.notReadySince=null;s.nextRetryAt=null;s.lastProblem=null;
-      if(++s.successes>=2){s.successes=2;s.attempts=[]}return;
+      if(++s.successes>=2){s.successes=2;s.attempts=[];s.exhaustedKind=null}return;
     }
     s.successes=0;
     if(p.health==='throttled'){
@@ -137,13 +149,16 @@ class TunnelRecovery {
       s.lastProblem=prolonged?'PROLONGED_NOT_READY':'TUNNEL_NOT_READY';return;
     }
     if(p.health!=='down'&&!exited&&!manual)return;
-    if(s.lastProblem==='RETRY_BUDGET_EXHAUSTED'&&!exited)return;
+    const kind=exited?'exit':String(p.reason||'TUNNEL_UNHEALTHY').slice(0,64);
+    if(s.exhaustedKind===kind||(!s.exhaustedKind&&s.lastProblem==='RETRY_BUDGET_EXHAUSTED')){
+      s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';return;
+    }
     s.notReadySince=null;s.failures=exited||manual?FAILURES_REQUIRED:s.failures+1;
     s.status='DEGRADED';s.lastProblem=exited?'TUNNEL_PROCESS_STOPPED':String(p.reason||'TUNNEL_UNHEALTHY').slice(0,64);
     if(s.failures<FAILURES_REQUIRED||!allowed())return;
     if(s.nextRetryAt!==null&&now<s.nextRetryAt){s.status='RECOVERING';return}
     s.attempts=s.attempts.filter(x=>now-x<WINDOW);
-    if(s.attempts.length>=BACKOFF.length){s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';return}
+    if(s.attempts.length>=BACKOFF.length){s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';s.exhaustedKind=kind;return}
     if(this.mode==='shadow'){s.status='RECOVERING';s.lastProblem='SHADOW_WOULD_RESTART';return}
     // Reserve and persist BEFORE the effect. A crash cannot reset the budget.
     const previous=[...s.attempts],previousNext=s.nextRetryAt;
