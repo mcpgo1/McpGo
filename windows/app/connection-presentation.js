@@ -1,0 +1,45 @@
+'use strict';
+// Pure presentation contract. Mirrored byte-for-byte in the packaged Electron
+// renderer (no Node integration); fixtures verify the Swift implementation.
+(function(root){
+ const reasons={
+  SERVICE_STOPPED:'Служба остановлена',HEALTH_STALE:'Данные устарели',
+  LOCAL_MCP_UNAVAILABLE:'Локальный MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',
+  BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',
+  BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',TUNNEL_AUTH:'Требуется авторизация туннеля',
+  TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_THROTTLED:'Ограничение запросов',
+  TUNNEL_UNMONITORED:'Туннель не проверяется',TUNNEL_UNKNOWN:'Туннель не проверяется',
+  BROWSER_CONNECTION_FAILED:'Нет связи с Chrome Extension',BROWSER_NOT_RECENTLY_VERIFIED:'Доступ к вкладкам давно не проверялся',
+  BROWSER_TELEMETRY_UNAVAILABLE:'Нет телеметрии браузера',NOT_CONFIGURED:'Канал ещё не настроен',
+  STOPPED_BY_USER:'Остановлено пользователем',NO_SNAPSHOT:'Нет актуальной проверки',RECOVERING:'Восстановление соединения'
+ };
+ const labels={ready:'Локально готов',stopped:'Остановлено',unconfigured:'Не настроено',stale:'Данные устарели',
+  auth:'Авторизация',degraded:'Не подтверждён',unknown:'Не подтверждён',recovering:'Восстановление'};
+ function project(c,rec,configured,now=Date.now(),receivedAt=null){
+  const checked=c?.checkedAt, expires=c?.expiresAt;
+  const finite=Number.isFinite;
+  const panelExpired=finite(receivedAt)&&(now<receivedAt||now-receivedAt>30000);
+  const fresh=finite(checked)&&checked<=now&&now<=(finite(expires)?expires:checked+30000);
+  let state=c?.state||'unknown',reason=c?.reason||null;
+  if(panelExpired){state='stale';reason='HEALTH_STALE'}
+  else if(configured===false){state='unconfigured';reason='NOT_CONFIGURED'}
+  else if(rec?.desired===false&&rec.status==='STOPPED_BY_USER'&&configured===true){state='stopped';reason='STOPPED_BY_USER'}
+  else if(finite(checked)&&!fresh){state='stale';reason='HEALTH_STALE'}
+  else if(!fresh){state='unknown';reason='NO_SNAPSHOT'}
+  else if(state==='ready'&&c.browser!=null&&(!finite(c.lastBrowserAt)||c.lastBrowserAt>now||now-c.lastBrowserAt>300000)){
+   state='unknown';reason='BROWSER_NOT_RECENTLY_VERIFIED';
+  }else if(state!=='ready'&&rec?.desired===true&&rec.status==='RECOVERING'&&state!=='auth'){
+   state='recovering';reason=reason||'RECOVERING';
+  }
+  if(!Object.hasOwn(labels,state))state='unknown';
+  return {state,label:labels[state],reason:reason?reasons[reason]||reason:state==='ready'?'Локальная готовность подтверждена':'Соединение не подтверждено',
+   lastSuccessAt:finite(c?.lastSuccessAt)?c.lastSuccessAt:null,
+   nextRetryAt:state!=='stale'&&state!=='stopped'&&state!=='unconfigured'&&rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null};
+ }
+ function detail(p,format=at=>new Date(at).toLocaleString('ru-RU')){
+  return p.reason+' · Последняя успешная проверка: '+(p.lastSuccessAt==null?'—':format(p.lastSuccessAt))+
+   ' · Следующая попытка: '+(p.nextRetryAt==null?'—':format(p.nextRetryAt));
+ }
+ const api={project,detail};
+ if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.McpGoConnectionPresentation=api;
+})(globalThis);

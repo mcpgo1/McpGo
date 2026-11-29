@@ -203,8 +203,9 @@ async function status() {
   const keyDir=path.join(os.homedir(),'Library','Application Support','McpGo','playwright');
   const hasFile = n => {try {return fs.statSync(`${keyDir}/${n}`).size>0;}catch{return false;}};
   const hasKeychain = (() => {try {execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s','com.mcphub.playwright.openai.tunnel'],{stdio:'ignore',timeout:2500});return true;}catch{return false;}})();
+  const terminalConfigured=(() => {try {execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s','com.chat-terminal-hub.openai.tunnel'],{stdio:'ignore',timeout:2500});return true;}catch{return false;}})();
   const configured=hasFile('tunnel.id') && (hasFile('tunnel.key') || hasKeychain);
-  return {installationRoot:ROOT,busy,mcpVersions:mcpVersions(ROOT),recovery:recovery.snapshot(),connectionHealth:health,connectionHistory:healthHistory.snapshot(),terminal:{oneshot:terminal[0],tunnel:terminal[1]},playwright:{browser:browser[0],proxy:browser[1],tunnel:browser[2],backend,proxyReady:proxy,mcpReady,browserSession,configured,extension:extensionStatus()},updatedAt:new Date().toISOString()};
+  return {installationRoot:ROOT,busy,mcpVersions:mcpVersions(ROOT),recovery:recovery.snapshot(),connectionHealth:health,connectionHistory:healthHistory.snapshot(),terminal:{oneshot:terminal[0],tunnel:terminal[1],configured:terminalConfigured},playwright:{browser:browser[0],proxy:browser[1],tunnel:browser[2],backend,proxyReady:proxy,mcpReady,browserSession,configured,extension:extensionStatus()},updatedAt:new Date().toISOString()};
 }
 function load(label) {
   if(label===TUNNEL_LABEL) ensureTerminalTunnel();
@@ -345,7 +346,7 @@ const server = http.createServer(async (req,res)=>{
     finally {busy=false;}
   }
   if(req.method!=='GET') {res.writeHead(405);return res.end('Method not allowed');}
-  const pages={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/style.css':'style.css'};
+  const pages={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/connection-presentation.js':'connection-presentation.js','/style.css':'style.css'};
   const name=pages[url.pathname];
   if(!name) {res.writeHead(404);return res.end('Not found');}
   const mime=name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html';
