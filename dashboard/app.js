@@ -22,12 +22,12 @@ function render(data,received=false){
   const terminal= presentation.project(h.terminal,rec.terminal,t.configured,now,receivedAt);
   const browser= presentation.project(h.browser,rec.playwright,p.configured&&p.extension?.configured!==false,now,receivedAt);
   const terminalOn=terminal.state==='ready',browserOn=browser.state==='ready';
-  for(const [group,view,any] of [['terminal',terminal,t.oneshot.running||t.tunnel.running],['playwright',browser,p.browser.running||p.proxy.running||p.tunnel.running]]){
+  for(const [group,view] of [['terminal',terminal],['playwright',browser]]){
     const on=view.state==='ready';
     const el=$(group+'-state'); el.textContent=view.label;el.className='state'+(on?' on':['stopped','unconfigured'].includes(view.state)?'':' partial');
     $(group+'-health-detail').textContent=presentation.detail(view);
     const block=document.querySelector('[data-group="'+group+'"]');
-    for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working||data.busy||now-receivedAt>30000||(btn.dataset.action==='start'&&on)||(btn.dataset.action==='stop'&&!any)||(btn.dataset.action==='restart'&&!any)||(btn.dataset.action==='recover-tunnel'&&!view.canRecover);
+    for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working||(data.busy&&now-receivedAt<=30000)||(btn.dataset.action==='recover-tunnel'&&!view.canRecover);
   }
   mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов'+(Number.isInteger(data.terminalActivity?.active_requests)?' · PTY: '+data.terminalActivity.interactive_sessions+' · Запросы: '+data.terminalActivity.active_requests+' · Jobs: '+(data.terminalActivity.jobs?.active??'?'):'')+(data.terminalActivity?.lost_interactive_sessions?' · Потеряны PTY: '+data.terminalActivity.lost_interactive_sessions:''):'MCP не подтверждён');
   mark('terminal-tunnel',fresh(h.terminal)&&h.terminal.tunnel==='ready',
@@ -60,7 +60,7 @@ async function refresh(){
   for(const group of ['terminal','playwright']){
    $(group+'-state').textContent='Не подтверждён';
    $(group+'-health-detail').textContent=presentation.detail(presentation.project(null,null,null));
-   for(const btn of document.querySelectorAll('[data-group="'+group+'"] [data-action]'))btn.disabled=true;
+   for(const btn of document.querySelectorAll('[data-group="'+group+'"] [data-action]'))btn.disabled=working||btn.dataset.action==='recover-tunnel';
   }
  }flash(e.message,true);}
  finally{refreshing=false}
@@ -68,8 +68,8 @@ async function refresh(){
 let noticeTimeout;
 function flash(msg,error=false){const n=$('notice');n.textContent=msg;n.className='notice'+(error?' error':'');n.hidden=false;clearTimeout(noticeTimeout);noticeTimeout=setTimeout(()=>n.hidden=true,error?9000:3500);}
 async function act(group,action){if(working)return;working=true;if(last)render(last);
-  try{const response=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json','x-mcp-hub':'dashboard'},body:JSON.stringify({group,action})});const obj=await response.json();if(!response.ok)throw Error(obj.error||'Действие не выполнено');if(obj.status)render(obj.status,true);flash(action==='start'?'Запуск выполнен':action==='stop'?'Остановлено':action==='restart'?'Перезапущено':action==='recover-tunnel'?'Попытка переподключения выполнена':'Открыто');}
-  catch(e){flash(e.message,true);}finally{working=false;await refresh();}
+  try{const response=await fetch('/api/action',{method:'POST',signal:AbortSignal.timeout(300000),headers:{'content-type':'application/json','x-mcp-hub':'dashboard'},body:JSON.stringify({group,action})});const obj=await response.json();if(!response.ok)throw Error(obj.error||'Действие не выполнено');if(obj.status)render(obj.status,true);flash(action==='start'?'Запуск выполнен':action==='stop'?'Остановлено':action==='restart'?'Перезапущено':action==='recover-tunnel'?'Попытка переподключения выполнена':'Открыто');}
+  catch(e){flash(e.message,true);}finally{working=false;if(last)render(last);await refresh();}
 }
 document.querySelectorAll('.service').forEach(el=>el.querySelectorAll('button[data-action]').forEach(btn=>btn.addEventListener('click',()=>act(el.dataset.group,btn.dataset.action))));
 $('refresh').addEventListener('click',refresh);$('folder').addEventListener('click',()=>act('system','folder'));$('logs').addEventListener('click',()=>act('system','logs'));

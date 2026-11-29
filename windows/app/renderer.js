@@ -209,8 +209,12 @@ $('settings').addEventListener('submit',async event=>{
  }finally{button.disabled=false}
 });
 $('restart').addEventListener('click',async()=>{
+ const button=$('restart');
+ if(button.disabled)return;
+ button.disabled=true;
  try{message('Перезапуск компонентов...');render(await window.mcpgo.restart());message('Запрос на перезапуск выполнен.')}
  catch(e){message(e.message,true)}
+ finally{button.disabled=false}
 });
 $('browser-install-extension').addEventListener('click',()=>window.mcpgo.extensionStore().catch(e=>message(e.message,true)));
 

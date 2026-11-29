@@ -328,11 +328,20 @@ struct ActionResult: Decodable { let ok:Bool?; let error:String? }
         }
     }
     func perform(_ action:String, group:String) async {
-        guard !busy, state?.installationRoot == root, let updated, Date().timeIntervalSince(updated) <= 30 else {self.error="Подключение к этой установке McpGo не подтверждено.";return}; busy=true; notice=nil
+        guard !busy else { return }
+        busy=true; notice=nil
         defer {busy=false}
+        // Refresh panel identity, not connection health, before acting on old data.
+        if state?.installationRoot != root || (updated.map { Date().timeIntervalSince($0) > 30 } ?? true) {
+            await refresh()
+        }
+        guard state?.installationRoot == root, let updated, Date().timeIntervalSince(updated) <= 30 else {
+            self.error="Подключение к этой установке McpGo не подтверждено. Обновите панель и повторите команду."
+            return
+        }
         do {
             var req=URLRequest(url:base.appendingPathComponent("api/action"))
-            req.httpMethod="POST"; req.timeoutInterval=100
+            req.httpMethod="POST"; req.timeoutInterval=300
             req.setValue("application/json",forHTTPHeaderField:"Content-Type")
             req.setValue("dashboard",forHTTPHeaderField:"X-MCP-Hub")
             req.setValue("http://127.0.0.1:8969",forHTTPHeaderField:"Origin")
@@ -524,13 +533,13 @@ private struct ServicePanel: View {
                     .foregroundStyle(Palette.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ActionButton(title: "Запустить", symbol: "play.fill", kind: "primary", disabled: model.busy || model.state == nil || summaryLabel == "Данные устарели" || up) {
+                ActionButton(title: "Запустить", symbol: "play.fill", kind: "primary", disabled: model.busy || model.state == nil) {
                     Task { await model.perform("start", group: group) }
                 }
-                ActionButton(title: "Стоп", symbol: "stop.fill", kind: "danger", disabled: model.busy || summaryLabel == "Данные устарели" || !components.contains(where: { $0.up || $0.caution })) {
+                ActionButton(title: "Стоп", symbol: "stop.fill", kind: "danger", disabled: model.busy || model.state == nil) {
                     Task { await model.perform("stop", group: group) }
                 }
-                ActionButton(title: "Рестарт", symbol: "arrow.clockwise", kind: "normal", disabled: model.busy || summaryLabel == "Данные устарели" || !components.contains(where: { $0.up || $0.caution })) {
+                ActionButton(title: "Рестарт", symbol: "arrow.clockwise", kind: "normal", disabled: model.busy || model.state == nil) {
                     Task { await model.perform("restart", group: group) }
                 }
             }
