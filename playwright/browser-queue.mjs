@@ -39,7 +39,23 @@ export class BrowserActionQueue {
     }
     this.held=false;this.startedAt=0;this.priorityBurst=0;
   }
-  quarantine(){this.quarantined=true;this.next();}
+  quarantine(){
+    this.quarantined=true;
+    for(const waiter of this.waiters.splice(0)){
+      waiter.cleanup();waiter.reject(Error('BROWSER_ACTION_OUTCOME_UNKNOWN'));
+    }
+  }
+  async recover(check){
+    if(!this.quarantined)return true;
+    if(this.held)return false;
+    if(this.recovering)return this.recovering;
+    const task=Promise.resolve().then(check).then(ok=>{
+      if(ok)this.quarantined=false;
+      return !!ok;
+    }).catch(()=>false);
+    this.recovering=task;
+    try{return await task;}finally{if(this.recovering===task)this.recovering=null;}
+  }
   acquire({signal,priority=false,budgetMs=this.waitMs}={}){
     if(this.quarantined)return Promise.reject(Error('BROWSER_ACTION_OUTCOME_UNKNOWN'));
     if(signal?.aborted)return Promise.reject(Error('BROWSER_QUEUE_CLIENT_GONE'));

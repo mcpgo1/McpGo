@@ -38,7 +38,7 @@ test('bundle allowlists exact runtime files and not private local configuration'
   assert.ok(fs.existsSync(path.join(repo,'terminal',file)),file+' absent');
  }
  assert.ok(resources.some(x=>x.from==='../playwright/node_modules'&&x.to==='mcpgo-runtime/playwright/node_modules'&&x.filter.includes('**/*')));
- for(const file of ['probe.mjs','restricted-proxy.mjs','action-guard.mjs','browser-session-manager.mjs', 'mcp-response.mjs', 'page-inspection.mjs', 'inspection-conditions.mjs', 'tool-profiles.mjs', 'browser-queue.mjs',
+ for(const file of ['probe.mjs','restricted-proxy.mjs','action-guard.mjs','browser-session-manager.mjs', 'mcp-response.mjs', 'page-inspection.mjs', 'inspection-conditions.mjs', 'tool-profiles.mjs', 'browser-queue.mjs','execution-fence.mjs',
   'tab-lease-manager.mjs','agent-scope.mjs','portable-tab-identity.mjs','portable-agent-tabs.mjs','browser-workspace.mjs','workspace-response.mjs','mcp-modern-protocol.mjs'])
   assert.ok(playwright.filter.includes(file));
  const autosend=resources.find(x=>x.to==='mcpgo-runtime/autosend');

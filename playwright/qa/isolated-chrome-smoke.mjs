@@ -12,6 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {modernHeaders,modernParams,MODERN_PROTOCOL} from '../mcp-modern-protocol.mjs';
 import {responseMessage} from '../mcp-response.mjs';
+import {ExecutionFence} from '../execution-fence.mjs';
 if(process.env.MCPGO_LIVE_BROWSER_SMOKE!=='1')throw Error('Explicit opt-in required: MCPGO_LIVE_BROWSER_SMOKE=1');
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mcpgo-chrome-isolated-'));
@@ -23,6 +24,9 @@ const snapshotMode=process.env.MCPGO_SMOKE_SNAPSHOT_MODE||'full';
 if(!['full','none'].includes(snapshotMode))throw Error('Unknown QA snapshot mode');
 const inspect=process.env.MCPGO_SMOKE_INSPECT==='1';
 const concurrent=process.env.MCPGO_SMOKE_CONCURRENT==='1';
+const recovery=process.env.MCPGO_SMOKE_RECOVERY==='1';
+const fenceRoot=path.join(dir,'execution-fences');
+let relay,relayPort,dropTool=null;
 const toolProfile=process.env.MCPGO_SMOKE_TOOL_PROFILE||'full';
 if(!['full','core','vision','diagnostics'].includes(toolProfile))throw Error('Unknown QA tool profile');
 if(![0,100,200,500].includes(settleMs))throw Error('MCPGO_SMOKE_SETTLE_MS must be 0, 100, 200 or 500');
@@ -53,15 +57,16 @@ async function ready(url,child){for(let attempt=0;attempt<120;attempt++){
  await pause(200);
 }throw Error('Could not start '+url);}
 let rid=0;let proxyPort,backendPort,fixturePort;
-async function send(client,method,params={}){
+async function send(client,method,params={},options={}){
  const begin=performance.now();const body={jsonrpc:'2.0',id:++rid,method,
   params:modernParams(params,'McpGo-Isolated-QA')};
  if(client.scope)body.params._meta['openai/session']=client.scope;
  const response=await fetch(`http://127.0.0.1:${proxyPort}/mcp`,{
-  method:'POST',headers:modernHeaders(method,body.params),
+  method:'POST',headers:{...modernHeaders(method,body.params),...options.headers},
   body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
  const raw=await response.text();
  const parsed=responseMessage(raw,response.headers.get('content-type'),body.id);
+ if(options.expectedStatus){if(response.status!==options.expectedStatus)throw Error('Expected HTTP '+options.expectedStatus+', got '+response.status);return parsed;}
  if(!response.ok||parsed.error||parsed.result?.isError)
   throw Error(method+' '+(params.name||'')+' HTTP '+response.status+': '+
    (parsed.error?.message||parsed.result?.content?.map(c=>c.text).join(' ').slice(0,600)));
@@ -121,10 +126,31 @@ try{
  fixturePort=await listen(server);backendPort=await freePort();proxyPort=await freePort();
  const backend=start('backend',process.execPath,[path.join(root,'node_modules/@playwright/mcp/cli.js'),
   '--browser','chrome','--headless','--host','127.0.0.1','--port',String(backendPort),
-  '--timeout-settle',String(settleMs),'--snapshot-mode',snapshotMode,'--user-data-dir',path.join(dir,'chrome-profile')]);
+  '--timeout-settle',String(settleMs),'--snapshot-mode',snapshotMode,'--user-data-dir',path.join(dir,'chrome-profile')],{MCPGO_EXECUTION_ROOT:fenceRoot});
  await ready(`http://127.0.0.1:${backendPort}/mcp`,backend);
+ if(recovery){
+  // A relay loses ONLY the proxy-facing HTTP response. The real Playwright
+  // backend and its isolated Chrome continue executing to completion.
+  relay=http.createServer(async(req,res)=>{
+   const parts=[];for await(const chunk of req)parts.push(chunk);
+   const body=Buffer.concat(parts);
+   let payload;try{payload=JSON.parse(body);}catch{}
+   const drop=payload?.method==='tools/call'&&payload.params?.name===dropTool;
+   if(drop)dropTool=null;
+   const upstream=http.request({hostname:'127.0.0.1',port:backendPort,path:req.url,method:req.method,
+    headers:{...req.headers,host:'localhost:'+backendPort}},answer=>{
+     if(drop){answer.resume();return;}
+     res.writeHead(answer.statusCode,answer.headers);answer.pipe(res);
+   });
+   upstream.on('error',()=>{if(!res.destroyed)res.destroy();});
+   upstream.end(body);
+   if(drop)res.destroy();
+  });
+  relayPort=await listen(relay);
+ }
  const proxy=start('proxy',process.execPath,[process.env.MCPGO_SMOKE_PROXY_SCRIPT||path.join(root,'restricted-proxy.mjs'),'shared'],{
-  MCPGO_PROXY_PORT:String(proxyPort),MCPGO_BACKEND_PORT:String(backendPort),
+  MCPGO_PROXY_PORT:String(proxyPort),MCPGO_BACKEND_PORT:String(relayPort||backendPort),
+  MCPGO_EXECUTION_ROOT:fenceRoot,
   MCPGO_ACTION_ROOT:path.join(dir,'action-receipts'),MCPGO_DISABLE_LEGACY:'1',
   MCPGO_BROWSER_TOOL_PROFILE:toolProfile});
  await ready(`http://127.0.0.1:${proxyPort}/healthz`,proxy);
@@ -205,6 +231,44 @@ try{
    result.contextMetrics=scopedMetrics;
   }
  }
+ if(recovery){
+  const client=clients[0],other=clients[1];
+  await select(client,tabs[0]);
+  const fence=new ExecutionFence(relayPort,fenceRoot);
+  const health=()=>fetch(`http://127.0.0.1:${proxyPort}/healthz`).then(r=>r.json());
+  const waitProof=async()=>{
+   const token=fence.pending();if(!token)throw Error('Missing durable fence after response loss');
+   for(let i=0;i<120;i++){if(fence.proved(token))return;await pause(100);}
+   throw Error('Patched real backend never published completion proof');
+  };
+  const loss=async(name,args,actionId)=>{
+   dropTool=name;
+   const reply=await send(client,'tools/call',{name,arguments:{...args,workspace_id:client.workspace}},
+    {expectedStatus:503,headers:actionId?{'x-mcpgo-action-id':actionId}:{}});
+   if(!/OUTCOME_UNKNOWN/.test(reply.error?.message||''))throw Error('Wrong loss diagnostic');
+   if(!(await health()).browserQueue.quarantined)throw Error('Queue not quarantined');
+   await waitProof();
+  };
+  await loss('browser_snapshot',{});
+  if(!text(await tool(client,'browser_snapshot')).includes('Clicks '+reps))throw Error('Read did not recover');
+  const actionId='isolated-chrome-stage4-click';
+  await loss('browser_click',{target:'#increment',element:'Increment button'},actionId);
+  const count=text(await tool(client,'browser_snapshot'));
+  if(!new RegExp('Clicks '+(reps+1)+'(?![0-9])').test(count))throw Error('Real page did not count exactly one lost-response click');
+  const receipt=await tool(client,'mcpgo_action_status',{request_id:actionId});
+  if(receipt.structuredContent?.state!=='unknown')throw Error('Receipt lost unknown outcome');
+  await send(client,'tools/call',{name:'browser_click',arguments:{target:'#increment',element:'Increment button',workspace_id:client.workspace}},
+   {expectedStatus:409,headers:{'x-mcpgo-action-id':actionId}});
+  if(!new RegExp('Clicks '+(reps+1)+'(?![0-9])').test(text(await tool(client,'browser_snapshot'))))throw Error('Click replayed');
+  if(other){
+   const otherText=text(await tool(other,'browser_snapshot'));
+   if(!new RegExp('Clicks '+reps+'(?![0-9])').test(otherText))throw Error('Other workspace mutated');
+   await send(other,'tools/call',{name:'mcpgo_tab_action',arguments:{action:'select',tab_id:tabs[0],workspace_id:other.workspace}},
+    {expectedStatus:409});
+  }
+  result.recovery={lostRead:true,lostClick:true,unknownReceipt:true,actualClickCount:reps+1,
+    otherWorkspaceUnchanged:!!other,realBackendProof:true};
+ }
  // Measure close operations with owned throwaway tabs, not other users' tabs.
  for(let i=0;i<clients.length;i++){
   const client=clients[i];
@@ -242,6 +306,8 @@ try{
  }
  await pause(400);
  for(const proc of running){if(proc.exitCode===null){try{process.kill(-proc.pid,'SIGKILL')}catch{}}}
+ relay?.closeAllConnections?.();
+ if(relay)await new Promise(resolve=>relay.close(resolve));
  await new Promise(resolve=>server?.close(resolve)??resolve());
  fs.rmSync(dir,{recursive:true,force:true});
 }

@@ -65,7 +65,7 @@
           "action-guard.mjs",
           "probe.mjs",
           "restricted-proxy.mjs",
-          "browser-session-manager.mjs", "mcp-response.mjs", "page-inspection.mjs", "inspection-conditions.mjs", "tool-profiles.mjs", "browser-queue.mjs",
+          "browser-session-manager.mjs", "mcp-response.mjs", "page-inspection.mjs", "inspection-conditions.mjs", "tool-profiles.mjs", "browser-queue.mjs", "execution-fence.mjs",
           "tab-lease-manager.mjs",
           "agent-scope.mjs",
           "portable-tab-identity.mjs",

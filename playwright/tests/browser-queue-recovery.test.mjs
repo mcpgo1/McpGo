@@ -186,3 +186,86 @@ test('an incomplete read-only SSE result quarantines shared tab before a later c
   backend.closeAllConnections?.();await new Promise(resolve=>backend.close(resolve));
  }
 });
+
+test('lost read and click responses recover after backend completion, with no click replay or foreign tab access',
+ {timeout:12000},async()=>{
+ const {mkdtempSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {markExecutionComplete}=await import('../execution-fence.mjs');
+ const root=mkdtempSync(join(tmpdir(),'mcpgo-stage4-'));
+ let pages=['https://a.invalid/','https://b.invalid/'],current=0,clicks=0,reads=0,selects=0,lose=null,complete=null;
+ const backend=http.createServer(async(req,res)=>{
+  let raw='';for await(const part of req)raw+=part;
+  const msg=JSON.parse(raw||'{}');
+  if(msg.method==='initialize')return respond(res,msg.id,{protocolVersion:'2025-03-26',serverInfo:{name:'QA'},capabilities:{tools:{}}});
+  if(msg.method==='notifications/initialized'){res.writeHead(202);return res.end();}
+  if(msg.method==='tools/list')return respond(res,msg.id,{tools:[{name:'browser_tabs'},{name:'browser_click'}]});
+  const {name,arguments:args,_meta}=msg.params;
+  let text='### Result\nClicked';
+  if(name==='browser_tabs'){
+   if(args.action==='select'){current=args.index;selects++;}
+   if(args.action==='list')reads++;
+   text='### Result\n'+pages.map((url,i)=>'- '+i+': '+(i===current?'(current) ':'')+'[Page]('+url+')').join('\n');
+  }else if(name==='browser_click')clicks++;
+  if(lose===name){
+   lose=null;
+   complete=()=>markExecutionComplete(_meta.mcpgoExecutionFence,root);
+   res.destroy();return;
+  }
+  markExecutionComplete(_meta.mcpgoExecutionFence,root);
+  return respond(res,msg.id,{content:[{type:'text',text}]});
+ });
+ const backendPort=await listen(backend),reserved=http.createServer(),proxyPort=await listen(reserved);
+ await new Promise(resolve=>reserved.close(resolve));
+ const proxy=spawn(process.execPath,[fileURLToPath(new URL('../restricted-proxy.mjs',import.meta.url)),'shared'],{
+  env:{...process.env,MCPGO_PROXY_PORT:String(proxyPort),MCPGO_BACKEND_PORT:String(backendPort),
+   MCPGO_EXECUTION_ROOT:root,MCPGO_ACTION_ROOT:join(root,'receipts')},stdio:['ignore','pipe','pipe']});
+ const url='http://127.0.0.1:'+proxyPort;
+ let id=0;
+ const call=async(scope,name,args,actionId)=>{
+  const params=modernParams({name,arguments:args},'Stage4 test');
+  const r=await fetch(url+'/mcp',{method:'POST',headers:{...modernHeaders('tools/call',params),'x-mcpgo-conversation-id':scope,
+   ...(actionId?{'x-mcpgo-action-id':actionId}:{})},body:JSON.stringify({jsonrpc:'2.0',id:++id,method:'tools/call',params})});
+  const raw=await r.text(),value=JSON.parse(raw.trimStart().startsWith('{')?raw:raw.split(/\r?\n/).find(l=>l.startsWith('data: ')).slice(6));
+  return {status:r.status,value};
+ };
+ const health=()=>fetch(url+'/healthz').then(r=>r.json());
+ try{
+  for(let i=0;i<60;i++){try{await health();break}catch{await delay(25)}}
+  const a=(await call('stage4-A','mcpgo_workspace',{})).value.result.structuredContent.workspace_id;
+  const b=(await call('stage4-B','mcpgo_workspace',{})).value.result.structuredContent.workspace_id;
+  assert.notEqual(a,b);
+  const A=(name,args={},actionId)=>call('stage4-A',name,{...args,workspace_id:a},actionId);
+  const B=(name,args={})=>call('stage4-B',name,{...args,workspace_id:b});
+  assert.equal((await A('browser_tabs',{action:'select',index:0})).status,200);
+  assert.equal((await B('browser_tabs',{action:'select',index:1})).status,200);
+  const visible=await A('browser_tabs',{action:'list'});
+  assert.doesNotMatch(JSON.stringify(visible.value),/b\.invalid/);
+  assert.equal((await A('browser_tabs',{action:'select',index:1})).status,409);
+  const beforeMonitor=[reads,selects];await health();await health();assert.deepEqual([reads,selects],beforeMonitor);
+  lose='browser_tabs';assert.equal((await A('browser_tabs',{action:'list'})).status,503);
+  const before=reads;
+  assert.equal((await A('browser_tabs',{action:'list'})).status,503);
+  assert.equal(reads,before,'no probe before backend completion proof');
+  complete();
+  assert.equal((await A('browser_tabs',{action:'list'})).status,200);
+  assert.equal(reads,before+2,'one recovery read and one requested read');
+  assert.equal((await health()).browserQueue.quarantined,false);
+  lose='browser_click';const actionId='stage4-click-0001';
+  assert.equal((await A('browser_click',{target:'test-button'},actionId)).status,503);
+  assert.equal(clicks,1);
+  assert.equal((await B('browser_tabs',{action:'list'})).status,503);
+  const receipt=await call('stage4-A','mcpgo_action_status',{request_id:actionId});
+  assert.equal(receipt.value.result.structuredContent.state,'unknown');
+  complete();
+  assert.equal((await B('browser_tabs',{action:'list'})).status,200);
+  assert.equal((await A('browser_click',{target:'test-button'},actionId)).status,409);
+  assert.equal(clicks,1);
+  const later=await call('stage4-A','mcpgo_action_status',{request_id:actionId});
+  assert.equal(later.value.result.structuredContent.state,'unknown');
+ }finally{
+  proxy.kill('SIGTERM');backend.closeAllConnections?.();await new Promise(resolve=>backend.close(resolve));
+  rmSync(root,{recursive:true,force:true});
+ }
+});

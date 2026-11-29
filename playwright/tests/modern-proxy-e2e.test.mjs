@@ -27,7 +27,8 @@ const browser=http.createServer(async(req,res)=>{
  if(data.method==='tools/call'){
   const name=data.params?.name,args=data.params?.arguments||{};
   toolCalls.push({name,args});
-  if(data.params?._meta)throw Error('MODERN_META_LEAKED_TO_LEGACY_PLAYWRIGHT');
+  if(Object.keys(data.params?._meta||{}).some(key=>key!=='mcpgoExecutionFence'))throw Error('MODERN_META_LEAKED_TO_LEGACY_PLAYWRIGHT');
+  assert.match(data.params._meta?.mcpgoExecutionFence,/^\d{1,5}:[a-f0-9-]{36}$/);
   if(Object.hasOwn(args,'workspace_id')){
     res.writeHead(400);return res.end('WORKSPACE_ID_LEAKED_TO_PLAYWRIGHT');
   }
