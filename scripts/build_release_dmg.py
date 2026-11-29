@@ -61,7 +61,7 @@ SOURCES = {
                  "chat-state.mjs", "guarded-send.mjs", "browser-events.mjs",
                  "conversation-fsm.mjs", "stream-monitor.mjs", "reconciliation.mjs"],
     "dashboard": ["connection-health.cjs", "terminal-drain.cjs", "server.mjs", "mcp-health.mjs", "tunnel-recovery.mjs",
-                  "tunnel-health.mjs", "tunnel-health.cjs", "tunnel-recovery.cjs", "tunnel-recovery-legacy.mjs", "mcp-versions.mjs", "index.html", "style.css", "app.js"],
+                  "tunnel-health.mjs", "tunnel-health.cjs", "polling-evidence.cjs", "tunnel-recovery.cjs", "tunnel-recovery-legacy.mjs", "mcp-versions.mjs", "index.html", "style.css", "app.js"],
     "launchers": ["browser.mjs", "tunnel.mjs"],
     "onboarding": ["cli.py", "setup_engine.py", "browser_compat.py", "runtime_provision.py", "diagnostics.py"],
     "scripts": ["setup_macos.py", "upgrade_runtime.py"],

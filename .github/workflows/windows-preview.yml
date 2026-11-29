@@ -6,12 +6,14 @@ on:
       - 'windows/**'
       - 'terminal/**'
       - 'playwright/**'
+      - 'dashboard/**'
       - '.github/workflows/windows-preview.yml'
   pull_request:
     paths:
       - 'windows/**'
       - 'terminal/**'
       - 'playwright/**'
+      - 'dashboard/**'
       - '.github/workflows/windows-preview.yml'
 permissions:
   contents: read
@@ -43,7 +45,7 @@ jobs:
       - name: Windows regressions
         shell: pwsh
         run: |
-          node --test windows/tests terminal/tests/platform.test.cjs
+          node --test windows/tests terminal/tests/platform.test.cjs dashboard/tests/polling-403-acceptance.test.mjs
           node --check windows/app/main.cjs
           node --check windows/app/runtime.cjs
           node --check windows/app/preload.cjs

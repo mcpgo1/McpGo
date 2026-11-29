@@ -1,6 +1,7 @@
 const fs=require('node:fs');
+const {assessPolling,readMetrics}=require('./polling-evidence.cjs');
 
-async function checkHealthFile(file,{fetchFn=fetch,timeoutMs=2500}={}) {
+async function checkHealthFile(file,{fetchFn=fetch,timeoutMs=2500,polling,now=Date.now}={}) {
   let urlString;
   try {
     const stat=fs.lstatSync(file);
@@ -24,7 +25,16 @@ async function checkHealthFile(file,{fetchFn=fetch,timeoutMs=2500}={}) {
     if(live.status===429)return throttled(live);
     if(live.status!==200)return {health:'down',reason:'HEALTHZ_UNAVAILABLE'};
     const ready=await fetchFn(base+'/readyz',{redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
-    if(ready.status===200)return {health:'ready'};
+    if(ready.status===200){
+      // Local readiness is insufficient for the bundled poller.
+      // Legacy direct callers may still use local-only health; both real
+      // platform adapters must supply generation-bound polling evidence.
+      if(!polling)return {health:'ready'};
+      try{
+        const metrics=await readMetrics(await fetchFn(base+'/metrics',{redirect:'error',signal:AbortSignal.timeout(timeoutMs)}));
+        return assessPolling(metrics,polling(),now());
+      }catch{return {health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE'}}
+    }
     if(ready.status===401||ready.status===403)return {health:'auth'};
     if(ready.status===429)return throttled(ready);
     // During startup or network failure, the process is live: never restart
