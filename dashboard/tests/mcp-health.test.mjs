@@ -23,14 +23,14 @@ function fakeFetch({listStatus=200,unsafe=false,expired=false}={}){
  };
 }
 test('healthy stateless MCP 2026 tools list is accepted',async()=>
- assert.equal(await probeMcp('http://test.local',fakeFetch()),true));
+ assert.equal(await probeMcp('http://127.0.0.1:8940/mcp',fakeFetch()),true));
 test('repeated health checks never initialize a session or call Chrome',async()=>{
  const seen=[],upstream=fakeFetch();
  const checking=async(url,opts)=>{seen.push(JSON.parse(opts.body).method);return upstream(url,opts);};
- for(let i=0;i<3;i++)assert.equal(await probeMcp('http://test.local',checking),true);
+ for(let i=0;i<3;i++)assert.equal(await probeMcp('http://127.0.0.1:8940/mcp',checking),true);
  assert.deepEqual(seen,['server/discover','tools/list','server/discover','tools/list','server/discover','tools/list']);
 });
 test('unavailable MCP backend must not look healthy',async()=>
- await assert.rejects(probeMcp('http://test.local',fakeFetch({expired:true})),/502/));
+ await assert.rejects(probeMcp('http://127.0.0.1:8940/mcp',fakeFetch({expired:true})),/502/));
 test('exposed unsafe browser tool makes status unhealthy',async()=>
- await assert.rejects(probeMcp('http://test.local',fakeFetch({unsafe:true})),/invalid/));
+ await assert.rejects(probeMcp('http://127.0.0.1:8940/mcp',fakeFetch({unsafe:true})),/invalid/));

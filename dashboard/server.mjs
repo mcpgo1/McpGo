@@ -58,13 +58,12 @@ const recoveryOptions={
   probe:async target=>{
     const label=RECOVERY_LABELS[target],j=job(label);
     if(mode==='active'&&!exclusiveAgent(label))return {health:'unmonitored',reason:'RECOVERY_OWNER_NOT_EXCLUSIVE'};
-
-    // Do not touch the browser itself. A stopped proxy is not a reason
-    // to repeatedly restart the outbound tunnel.
-    if(!(await alive(target==='playwright'?ports.proxy:12848)))
+    const channel=target==='terminal'?'terminal':'browser',key=channelKey(channel);
+    const evidence=await refreshHealth(channel);
+    if(!evidence||channelKey(channel)!==key)return {health:'offline',reason:'PROCESS_GENERATION_CHANGED'};
+    if(!evidence.mcp||(channel==='browser'&&(!evidence.backend||!evidence.proxy)))
       return {health:'offline',reason:'LOCAL_MCP_BACKEND_UNAVAILABLE',pid:j.pid};
-    if(!j.running)return {health:'down',reason:'TUNNEL_PROCESS_STOPPED',pid:null,exited:true};
-    return {...await checkHealthFile(RECOVERY_URL_FILES[target]),pid:j.pid};
+    return {...evidence.tunnelProbe,pid:j.pid,key};
   },
   restart:async(target,observed,allowed=()=>true)=>{
     if(busy&&!observed?.manual)return false;
@@ -73,9 +72,9 @@ const recoveryOptions={
     if(observed && Object.hasOwn(observed,'pid') && j.pid!==observed.pid)return false;
     if(!(await alive(target==='playwright'?ports.proxy:12848)))return false;
     const telemetry=await connectionHealth.readTelemetry(target==='terminal'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
-    if(target==='terminal'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
-      (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0))return false;
-    if((busy&&!observed?.manual)||!allowed()||job(label).pid!==j.pid||!agentOwned(label)||(mode==='active'&&!exclusiveAgent(label)))return false;
+    if(j.running&&(target==='terminal'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
+      (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0||telemetry.browserQueue.quarantined)))return false;
+    if((busy&&!observed?.manual)||!allowed()||channelKey(target==='terminal'?'terminal':'browser')!==observed.key||job(label).pid!==j.pid||!agentOwned(label)||(mode==='active'&&!exclusiveAgent(label)))return false;
     // Never restart terminal/server, job_worker, Chrome or MCP proxy here.
     call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
     return true;
@@ -156,19 +155,36 @@ async function waitPort(port, ms=16000) {
   do {if (await alive(port)) return true; await new Promise(r=>setTimeout(r,320));} while(Date.now()<until);
   return false;
 }
-async function browserTelemetry() {
-  // Probe ONLY our own proxy's in-memory state; never wake Chrome or create tabs.
-  try {
-    const response=await fetch('http://127.0.0.1:8940/healthz',
-      {signal:AbortSignal.timeout(700)});
-    if(!response.ok)return null;
-    const value=await response.json();
-    return ['unknown','connecting','connected','recovering','degraded'].includes(value?.browser)
-      ? value : null;
-  }catch{return null}
-}
 const healthHistory=new connectionHealth.HealthHistory(path.join(os.homedir(),'Library','Application Support','McpGo','connection-health-history.json'));
-let healthEvidence={key:null,checkedAt:null},healthFlight=null,browserVerificationFailure=null;
+let browserVerificationFailure=null;
+function channelJobs(channel){return groups[channel==='terminal'?'terminal':'playwright'].map(job)}
+function jobsKey(services){return services.map(x=>x.running?x.pid:0).join(':')}
+function channelKey(channel){return jobsKey(channelJobs(channel))}
+function extensionKey(services=channelJobs('browser')){return jobsKey(services.slice(0,2))}
+const snapshots=new connectionHealth.HealthSnapshots(channelKey,async channel=>{
+  const services=channelJobs(channel);
+  const terminal=channel==='terminal';
+  const url=terminal?terminalEndpoint():'http://127.0.0.1:8940/mcp';
+  const local=services[0].running&&(terminal||services[1].running);
+  const [mcp,tunnelProbe,telemetry,backend,proxy]=await Promise.all([
+    local&&url?connectionHealth.probeMcp(url,terminal?['terminal_exec']:['browser_tabs','browser_snapshot']):false,
+    services.at(-1).running?checkHealthFile(RECOVERY_URL_FILES[terminal?'terminal':'playwright']):{health:'down',exited:true},
+    (terminal?services[0]:services[1]).running?connectionHealth.readTelemetry(terminal?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz'):null,
+    terminal?null:services[0].running&&alive(ports.browser),
+    terminal?null:services[1].running&&alive(ports.proxy)
+  ]);
+  return {mcp,tunnel:tunnelProbe.health,tunnelProbe,telemetry,backend,proxy,failedAt:!terminal&&browserVerificationFailure?.key===extensionKey()?browserVerificationFailure.at:null};
+});
+function channelHealth(channel,services=channelJobs(channel),evidence=snapshots.read(channel,jobsKey(services))){
+  const failure=browserVerificationFailure;
+  return connectionHealth.snapshotHealth(channel,services.every(x=>x.running),evidence,Date.now(),
+    channel==='browser'&&failure?.key===extensionKey(services)?failure.at:null);
+}
+async function refreshHealth(channel){
+  const evidence=await snapshots.refresh(channel);
+  if(evidence)healthHistory.observe(channel,channelHealth(channel));
+  return evidence;
+}
 function terminalEndpoint(){
   try{
     const file=path.join(os.homedir(),'Library','Application Support','McpGo','terminal','stateless-config.json');
@@ -176,47 +192,13 @@ function terminalEndpoint(){
     return /^exec\/[a-f0-9]{64}$/.test(route)?'http://127.0.0.1:12848/'+route:null;
   }catch{return null}
 }
-async function collectHealth(terminal,browser,force=false){
-  const key=[...terminal,...browser].map(x=>x.pid||0).join(':');
-  if(healthFlight){
-    if(!force)return healthFlight;
-    try{await healthFlight}catch{}
-    if(healthFlight)return healthFlight;
-  }
-  if(!force&&healthEvidence.key===key&&connectionHealth.fresh(healthEvidence.checkedAt,Date.now(),10000))return healthEvidence;
-  healthFlight=(async()=>{
-    const terminalUrl=terminalEndpoint();
-    const [tm,bm,tt,bt,th,bh]=await Promise.all([
-      terminal[0].running&&terminalUrl?connectionHealth.probeMcp(terminalUrl,['terminal_exec']):false,
-      browser[0].running&&browser[1].running?connectionHealth.probeMcp('http://127.0.0.1:8940/mcp',['browser_tabs','browser_snapshot']):false,
-      terminal[1].running?connectionHealth.tunnelHealth(RECOVERY_URL_FILES.terminal):'down',
-      browser[2].running?connectionHealth.tunnelHealth(RECOVERY_URL_FILES.playwright):'down',
-      terminal[0].running?connectionHealth.readTelemetry('http://127.0.0.1:12848/health'):null,
-      browser[1].running?connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz'):null
-    ]);
-    const now=Date.now();
-    healthEvidence={key,checkedAt:now,tm,bm,tt,bt,th,bh};
-    healthHistory.observe('terminal',connectionHealth.evaluate({running:terminal.every(x=>x.running),mcp:tm,tunnel:tt,checkedAt:now,lastCallAt:th?.lastSuccessfulCallAt},now),now);
-    healthHistory.observe('browser',connectionHealth.evaluate({running:browser.every(x=>x.running),mcp:bm,tunnel:bt,checkedAt:now,browser:connectionHealth.browserEvidence(bh,now,browserVerificationFailure && browser[0].pid && browserVerificationFailure.pid===browser[0].pid?browserVerificationFailure.at:null)},now),now);
-    return healthEvidence;
-  })();
-  try{return await healthFlight}finally{healthFlight=null}
-}
 async function status() {
-  const terminal = groups.terminal.map(job);
-  const browser = groups.playwright.map(job);
-  const [backend,proxy] = await Promise.all([alive(ports.browser),alive(ports.proxy)]);
-  const browserSession=proxy?await browserTelemetry():null;
-  void collectHealth(terminal,browser).catch(()=>{});
-  const key=[...terminal,...browser].map(x=>x.pid||0).join(':');
-  const evidence=healthEvidence.key===key?healthEvidence:{};
-  const mcpReady=backend&&proxy&&connectionHealth.fresh(evidence.checkedAt,Date.now())&&evidence.bm===true;
-  const now=Date.now();
-  const health={
-    terminal:connectionHealth.evaluate({running:terminal.every(x=>x.running),mcp:evidence.tm,tunnel:evidence.tt,checkedAt:evidence.checkedAt,lastCallAt:evidence.th?.lastSuccessfulCallAt},now),
-    browser:connectionHealth.evaluate({running:browser.every(x=>x.running),mcp:evidence.bm,tunnel:evidence.bt,checkedAt:evidence.checkedAt,browser:connectionHealth.browserEvidence(browserSession,now,browserVerificationFailure && browser[0].pid && browserVerificationFailure.pid===browser[0].pid?browserVerificationFailure.at:null)},now)
-  };
-  for(const [channel,value] of Object.entries(health))healthHistory.observe(channel,value,now);
+  const terminal=channelJobs('terminal'),browser=channelJobs('browser');
+  const evidence=snapshots.read('browser',jobsKey(browser));
+  const health={terminal:channelHealth('terminal',terminal),browser:channelHealth('browser',browser,evidence)};
+  const backend=health.browser.backend===true,proxy=health.browser.proxy===true;
+  const browserSession=connectionHealth.fresh(evidence?.checkedAt,Date.now())?evidence.telemetry:null;
+  const mcpReady=backend&&proxy&&health.browser.mcp;
   const keyDir=path.join(os.homedir(),'Library','Application Support','McpGo','playwright');
   const hasFile = n => {try {return fs.statSync(`${keyDir}/${n}`).size>0;}catch{return false;}};
   const hasKeychain = (() => {try {execFileSync('/usr/bin/security',['find-generic-password','-a',os.userInfo().username,'-s','com.mcphub.playwright.openai.tunnel'],{stdio:'ignore',timeout:2500});return true;}catch{return false;}})();
@@ -332,32 +314,37 @@ const server = http.createServer(async (req,res)=>{
           if(!exclusiveAgent(label)||!await recovery.manual(group))throw Error('Туннель нельзя безопасно переподключить.');
           return json(res,200,{ok:true,status:await status()});
         }
-        const terminal=groups.terminal.map(job),browser=groups.playwright.map(job);
-        const e=await collectHealth(terminal,browser,true);
-        const local=group==='terminal'?e.tm:e.bm,tunnel=group==='terminal'?e.tt:e.bt;
-        const inUse=group==='terminal'?e.th?.active!==0||e.th?.interactive_sessions!==0:!e.bh?.browserQueue||e.bh.browserQueue.active||e.bh.browserQueue.waiting>0;
+        const channel=group==='terminal'?'terminal':'browser';
+        snapshots.invalidate(channel);
+        const e=await refreshHealth(channel);
+        const local=e?.mcp&&(channel==='terminal'||e.backend===true&&e.proxy===true),tunnel=e?.tunnel,t=e?.telemetry;
+        const inUse=channel==='terminal'?t?.active!==0||t?.interactive_sessions!==0:!t?.browserQueue||t.browserQueue.active||t.browserQueue.waiting>0||t.browserQueue.quarantined;
         if(!local||inUse||tunnel==='auth'||tunnel==='throttled'||!j.loaded||!agentOwned(label)||job(label).pid!==j.pid)
           throw Error('Туннель нельзя безопасно переподключить. Проверьте авторизацию, MCP и активные задачи.');
         call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
-        healthEvidence={key:null,checkedAt:null};
+        snapshots.invalidate(channel);
         setRecoveryDesired(group,true);
       }
       else if(group==='system' && verb==='verify-connection'){
-        const terminal=groups.terminal.map(job),browser=groups.playwright.map(job);
+        const browser=channelJobs('browser'),key=extensionKey(browser);
         if(browser[0].running&&browser[1].running&&extensionStatus().configured){
           const ok=await new Promise(resolve=>execFile(process.execPath,[path.join(ROOT,'playwright','probe.mjs')],{
             env:{...process.env,PLAYWRIGHT_MCP_URL:'http://127.0.0.1:8940/mcp',PLAYWRIGHT_MCP_REJECT_UNSAFE:'0',PLAYWRIGHT_MCP_VERIFY_TABS:'1'},
             timeout:45000,maxBuffer:65536},error=>resolve(!error)));
-          if(job(groups.playwright[0]).pid===browser[0].pid)
-            browserVerificationFailure=ok?null:{pid:browser[0].pid,at:Date.now()};
+          if(extensionKey()===key){
+            browserVerificationFailure=ok?null:{key,at:Date.now()};
+            snapshots.invalidate('browser');
+          }
         }
-        await collectHealth(terminal,browser,true);
+        await Promise.all(['terminal','browser'].map(refreshHealth));
       }
       else {
         if((verb==='stop'||(mode==='active'&&verb==='restart')) && ['terminal','terminal-tunnel','playwright'].includes(group))
           setRecoveryDesired(group==='playwright'?'playwright':'terminal',false);
         if(mode==='active'&&verb==='start'&&['terminal','terminal-tunnel','playwright'].includes(group))
           setRecoveryDesired(group==='playwright'?'playwright':'terminal',true);
+        if(['terminal','terminal-tunnel','playwright'].includes(group))
+          snapshots.invalidate(group==='playwright'?'browser':'terminal');
         await action(group,verb);
         if((verb==='start'||verb==='restart') &&
            ['terminal','terminal-tunnel','playwright'].includes(group))
@@ -376,7 +363,10 @@ const server = http.createServer(async (req,res)=>{
   fs.createReadStream(path.join(DIR,name)).pipe(res);
 });
 try { ensureTerminalTunnel(); } catch(e) { console.error('Tunnel agent setup:', e.message); }
-setInterval(()=>{if(!busy)void collectHealth(groups.terminal.map(job),groups.playwright.map(job)).catch(()=>{})},10000).unref();
+for(const channel of ['terminal','browser']){
+  const tick=()=>{void refreshHealth(channel).catch(()=>{})};
+  tick();setInterval(tick,5000).unref();
+}
 server.listen(PORT,'127.0.0.1',()=>console.log(`McpGo ready: http://127.0.0.1:${PORT}`));
 // Recovery is opt-in through the explicit Dashboard Start action. No legacy
 // tunnel, browser or terminal job is restarted when this code is installed.
