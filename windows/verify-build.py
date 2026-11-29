@@ -66,7 +66,7 @@ def main():
                     "reconciliation.mjs","guarded-send.mjs","chat-state.mjs","browser-events.mjs","stream-monitor.mjs"],
         "messaging":["hub.py"],
         "onboarding":["setup_engine.py","runtime_provision.py","cli.py","browser_compat.py","diagnostics.py"],
-        "dashboard":["connection-health.cjs"],
+        "dashboard":["connection-health.cjs", "tunnel-recovery.cjs", "tunnel-health.cjs"],
         "playwright":["probe.mjs","restricted-proxy.mjs","action-guard.mjs","browser-session-manager.mjs", "mcp-response.mjs", "page-inspection.mjs", "inspection-conditions.mjs", "tool-profiles.mjs", "browser-queue.mjs",
                       "tab-lease-manager.mjs","agent-scope.mjs","portable-tab-identity.mjs",
                       "portable-agent-tabs.mjs","browser-workspace.mjs","workspace-response.mjs","mcp-modern-protocol.mjs","chatgpt-url.mjs",

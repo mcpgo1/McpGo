@@ -6,7 +6,8 @@ import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {extensionStatus} from '../launchers/browser.mjs';
-import {TunnelRecovery} from './tunnel-recovery.mjs';
+import {TunnelRecovery,recoveryMode} from './tunnel-recovery.mjs';
+import {TunnelRecovery as LegacyRecovery} from './tunnel-recovery-legacy.mjs';
 import {checkHealthFile} from './tunnel-health.mjs';
 import {mcpVersions} from './mcp-versions.mjs';
 import connectionHealth from './connection-health.cjs';
@@ -45,34 +46,50 @@ function agentOwned(label){
     return owner===ROOT;
   }catch{return false}
 }
-const recovery=new TunnelRecovery({
+const mode=recoveryMode();
+function exclusiveAgent(label){
+  if(!agentOwned(label))return false;
+  try{return execFileSync('/usr/libexec/PlistBuddy',['-c','Print :KeepAlive',path.join(AGENTS,label+'.plist')],
+    {encoding:'utf8',timeout:3500,stdio:['ignore','pipe','ignore']}).trim()==='false'}catch{return false}
+}
+const recoveryOptions={
   file:RECOVERY_FILE,
-  canAct:()=>!busy,
+  canAct:(_channel,manual)=>!busy||manual===true,
   probe:async target=>{
     const label=RECOVERY_LABELS[target],j=job(label);
-    if(!j.running)return {health:'down',reason:'TUNNEL_PROCESS_STOPPED',pid:null};
+    if(mode==='active'&&!exclusiveAgent(label))return {health:'unmonitored',reason:'RECOVERY_OWNER_NOT_EXCLUSIVE'};
+
     // Do not touch the browser itself. A stopped proxy is not a reason
     // to repeatedly restart the outbound tunnel.
-    if(target==='playwright' && !(await alive(ports.proxy)))
+    if(!(await alive(target==='playwright'?ports.proxy:12848)))
       return {health:'offline',reason:'LOCAL_MCP_BACKEND_UNAVAILABLE',pid:j.pid};
+    if(!j.running)return {health:'down',reason:'TUNNEL_PROCESS_STOPPED',pid:null,exited:true};
     return {...await checkHealthFile(RECOVERY_URL_FILES[target]),pid:j.pid};
   },
-  restart:async(target,observed)=>{
-    if(busy)return false;
+  restart:async(target,observed,allowed=()=>true)=>{
+    if(busy&&!observed?.manual)return false;
     const label=RECOVERY_LABELS[target],j=job(label);
-    if(!j.loaded||!agentOwned(label))return false;
-    if(observed?.pid && j.pid!==observed.pid)return false;
-    if(target==='playwright' && !(await alive(ports.proxy)))return false;
+    if(!j.loaded||!agentOwned(label)||(mode==='active'&&!exclusiveAgent(label)))return false;
+    if(observed && Object.hasOwn(observed,'pid') && j.pid!==observed.pid)return false;
+    if(!(await alive(target==='playwright'?ports.proxy:12848)))return false;
     const telemetry=await connectionHealth.readTelemetry(target==='terminal'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
     if(target==='terminal'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
       (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0))return false;
-    if(busy||job(label).pid!==j.pid)return false;
+    if((busy&&!observed?.manual)||!allowed()||job(label).pid!==j.pid||!agentOwned(label)||(mode==='active'&&!exclusiveAgent(label)))return false;
     // Never restart terminal/server, job_worker, Chrome or MCP proxy here.
     call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
     return true;
   }
-});
-
+};
+const recovery=mode==='active'?new TunnelRecovery({...recoveryOptions,
+  observe:(channel,state)=>console.info('Tunnel recovery',channel,state.status,state.lastProblem,state.attempts)}):
+  new LegacyRecovery(recoveryOptions);
+const shadow=mode==='shadow'?new TunnelRecovery({...recoveryOptions,mode:'shadow',file:RECOVERY_FILE+'.shadow',
+  observe:(channel,state)=>console.info('Tunnel recovery shadow',channel,state.status,state.lastProblem)}):null;
+if(shadow)for(const [channel,state] of Object.entries(recovery.snapshot()))shadow.setDesired(channel,state.desired);
+function setRecoveryDesired(channel,desired){
+  recovery.setDesired(channel,desired);shadow?.setDesired(channel,desired);
+}
 
 function plistEdit(args) {
   execFileSync('/usr/libexec/PlistBuddy', ['-c', args, TUNNEL_PLIST], {stdio:'pipe', timeout:5000});
@@ -311,6 +328,10 @@ const server = http.createServer(async (req,res)=>{
       else if(group==='system' && verb==='folder') execFileSync('/usr/bin/open',[ROOT],{timeout:4000});
       else if(['terminal','playwright'].includes(group)&&verb==='recover-tunnel'){
         const label=RECOVERY_LABELS[group],j=job(label);
+        if(mode==='active'){
+          if(!exclusiveAgent(label)||!await recovery.manual(group))throw Error('Туннель нельзя безопасно переподключить.');
+          return json(res,200,{ok:true,status:await status()});
+        }
         const terminal=groups.terminal.map(job),browser=groups.playwright.map(job);
         const e=await collectHealth(terminal,browser,true);
         const local=group==='terminal'?e.tm:e.bm,tunnel=group==='terminal'?e.tt:e.bt;
@@ -319,7 +340,7 @@ const server = http.createServer(async (req,res)=>{
           throw Error('Туннель нельзя безопасно переподключить. Проверьте авторизацию, MCP и активные задачи.');
         call(['kickstart',...(j.running?['-k']:[]),DOMAIN+'/'+label]);
         healthEvidence={key:null,checkedAt:null};
-        recovery.setDesired(group,true);
+        setRecoveryDesired(group,true);
       }
       else if(group==='system' && verb==='verify-connection'){
         const terminal=groups.terminal.map(job),browser=groups.playwright.map(job);
@@ -333,12 +354,14 @@ const server = http.createServer(async (req,res)=>{
         await collectHealth(terminal,browser,true);
       }
       else {
-        if(verb==='stop'  && ['terminal','terminal-tunnel','playwright'].includes(group))
-          recovery.setDesired(group==='playwright'?'playwright':'terminal',false);
+        if((verb==='stop'||(mode==='active'&&verb==='restart')) && ['terminal','terminal-tunnel','playwright'].includes(group))
+          setRecoveryDesired(group==='playwright'?'playwright':'terminal',false);
+        if(mode==='active'&&verb==='start'&&['terminal','terminal-tunnel','playwright'].includes(group))
+          setRecoveryDesired(group==='playwright'?'playwright':'terminal',true);
         await action(group,verb);
         if((verb==='start'||verb==='restart') &&
            ['terminal','terminal-tunnel','playwright'].includes(group))
-          recovery.setDesired(group==='playwright'?'playwright':'terminal',true);
+          setRecoveryDesired(group==='playwright'?'playwright':'terminal',true);
       }
       return json(res,200,{ok:true,status:await status()});
     } catch(e) {return json(res,500,{error:String(e.message||'Ошибка').slice(0,280),status:await status()});}
@@ -357,5 +380,7 @@ setInterval(()=>{if(!busy)void collectHealth(groups.terminal.map(job),groups.pla
 server.listen(PORT,'127.0.0.1',()=>console.log(`McpGo ready: http://127.0.0.1:${PORT}`));
 // Recovery is opt-in through the explicit Dashboard Start action. No legacy
 // tunnel, browser or terminal job is restarted when this code is installed.
-setInterval(()=>{if(!busy)void recovery.tick().catch(e=>
+if(mode==='active')recovery.start();
+else setInterval(()=>{if(!busy)void recovery.tick().catch(e=>
   console.error('Tunnel recovery check failed:',e.code||'UNKNOWN'))},15000).unref();
+shadow?.start();
