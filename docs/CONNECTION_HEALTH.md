@@ -9,6 +9,30 @@ The monitor cannot prove that any particular ChatGPT chat has loaded a connector
 use a harmless real tool call in that chat. The last successful MCP invocation
 does not identify the caller.
 
+## Independent snapshots
+
+Terminal (local server + tunnel) and Playwright (backend + proxy + tunnel) use
+separate process-identity keys, generations, in-flight probes and completed
+snapshots in the shared connection-health module. A replacement process clears
+only its channel's snapshot; a late response from an invalidated generation
+cannot publish. Each snapshot records checkedAt, expiresAt and lastSuccessAt
+(the last fully ready observation within that generation).
+
+Both platform entry points schedule passive probes separately at five-second
+intervals (Windows waits five seconds after each channel's probe). Overview
+reads the completed snapshots and checks current process identity; it does not
+perform MCP, tunnel or backend network probes. macOS still reads launchd process
+metadata and existing configuration status for the UI. A channel without a
+current snapshot is not confirmed.
+
+Browser readiness additionally requires backend and proxy reachability, recent
+extension evidence and a known, unblocked queue. An active but unblocked queue
+does not indicate a failure. A quarantined queue is explicitly diagnosed and
+must not be treated as a healthy browser even if the extension and tunnel are
+still connected. Unknown queue telemetry cannot establish green readiness.
+MCP discovery and tools/list share the existing JSON/SSE message parser and
+accept only a matching JSON-RPC complete result.
+
 ## Safety and recovery
 
 - Health evidence expires after 30 seconds. Process replacement invalidates the

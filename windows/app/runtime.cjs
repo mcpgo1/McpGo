@@ -132,7 +132,7 @@ class Runtime {
     this.readiness={terminalMcp:false,browserMcp:false,terminalTunnel:false,browserTunnel:false,chrome:null};
     this.browserProbePid=null;
     this.browserProbe=null;
-    this.healthEvidence=null;
+    this.snapshots=new connectionHealth.HealthSnapshots(channel=>this.channelKey(channel),channel=>this.collectChannel(channel));
     this.browserVerificationFailure=null;
     this.healthHistory=new connectionHealth.HealthHistory(path.join(userData,'connection-health-history.json'));
     this.recoveryBudget={};
@@ -150,17 +150,28 @@ class Runtime {
     this.onChange(state);
     return state;
   }
+  channelNames(channel){return channel==='terminal'?['terminal','terminalTunnel']:['browser','proxy','browserTunnel']}
+  active(name){const child=this.entries.get(name)?.child;return Number.isInteger(child?.pid)&&child.pid>0&&child.exitCode===null}
+  channelKey(channel){return this.generation+':'+this.channelNames(channel).map(name=>this.active(name)?this.entries.get(name).child.pid:0).join(':')}
+  extensionKey(){return this.generation+':'+['browser','proxy'].map(n=>this.active(n)?this.entries.get(n).child.pid:0).join(':')}
+  async collectChannel(channel){
+    const terminal=channel==='terminal',names=this.channelNames(channel);
+    let url;
+    try{url=terminal?terminalEndpoint(this.paths.config):'http://127.0.0.1:8940/mcp'}catch{}
+    const [mcp,tunnel,telemetry,backend,proxy]=await Promise.all([
+      this.active(names[0])&&(terminal||this.active(names[1]))&&url?mcpReady(url,terminal?['terminal_exec']:['browser_tabs','browser_snapshot']):false,
+      this.active(names.at(-1))?connectionHealth.tunnelHealth(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url')):'down',
+      this.active(terminal?'terminal':'proxy')?connectionHealth.readTelemetry(terminal?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz'):null,
+      terminal?null:this.active('browser')&&this.portProbe(ENDPOINTS.browser,450),
+      terminal?null:this.active('proxy')&&this.portProbe(ENDPOINTS.proxy,450)
+    ]);
+    return {mcp,tunnel,telemetry,backend,proxy,failedAt:!terminal&&this.browserVerificationFailure?.key===this.extensionKey()?this.browserVerificationFailure.at:null};
+  }
   connectionState(){
-    const e=this.healthEvidence||{},now=Date.now(),running=name=>this.entries.get(name)?.child?.exitCode===null;
-    const key=['terminal','terminalTunnel','browser','proxy','browserTunnel'].map(n=>this.entries.get(n)?.child?.pid||0).join(':');
-    const data=e.key===key?e:{};
-    const browserPid=this.entries.get('browser')?.child?.pid;
-    const failure=this.browserVerificationFailure;
-    const failureAt=Number.isInteger(browserPid)&&browserPid>0&&failure?.pid===browserPid?failure.at:null;
-    return {
-      terminal:connectionHealth.evaluate({running:running('terminal')&&running('terminalTunnel'),mcp:data.t,tunnel:data.tt,checkedAt:data.checkedAt,lastCallAt:data.th?.lastSuccessfulCallAt},now),
-      browser:connectionHealth.evaluate({running:running('browser')&&running('proxy')&&running('browserTunnel'),mcp:data.b,tunnel:data.bt,checkedAt:data.checkedAt,browser:connectionHealth.browserEvidence(data.bh,now,failureAt)},now)
-    };
+    const now=Date.now(),failure=this.browserVerificationFailure;
+    return Object.fromEntries(['terminal','browser'].map(channel=>[channel,
+      connectionHealth.snapshotHealth(channel,this.channelNames(channel).every(name=>this.active(name)),
+        this.snapshots.read(channel),now,channel==='browser'&&failure?.key===this.extensionKey()?failure.at:null)]));
   }
   readinessState(){
     const h=this.connectionState();
@@ -185,16 +196,17 @@ class Runtime {
       if(force){
         const until=Date.now()+15000;
         while(this.running&&generation===this.generation&&Date.now()<until&&
-          (!this.entries.get('browser')?.child?.pid||!this.readiness.browserMcp))
+          (!this.entries.get('browser')?.child?.pid||!this.readinessState().browserMcp))
           await new Promise(resolve=>setTimeout(resolve,200));
       }
       const pid=this.entries.get('browser')?.child?.pid;
-      if(generation!==this.generation||!pid||!this.readiness.browserMcp){
+      if(generation!==this.generation||!pid||!this.readinessState().browserMcp){
         diag(this.userData,'windows.runtime.extension.probe.deferred',{reason:'LOCAL_MCP_NOT_READY'});
         return false;
       }
-      if(!force&&this.browserProbePid===pid&&this.readiness.chrome===true)return true;
+      if(!force&&this.browserProbePid===pid&&this.readinessState().chrome===true)return true;
       this.browserProbePid=pid;
+      const key=this.extensionKey();
       const probe=path.join(this.resourceRoot,'playwright','probe.mjs');
       const plan=this.node(probe,[],{PLAYWRIGHT_MCP_URL:'http://127.0.0.1:8940/mcp',
         PLAYWRIGHT_MCP_PRIVATE_BACKEND:'0',PLAYWRIGHT_MCP_VERIFY_TABS:'1',PLAYWRIGHT_MCP_REJECT_UNSAFE:'1'});
@@ -202,15 +214,15 @@ class Runtime {
       const evidence=await runBrowserProbe(plan);
       const ok=evidence.ok;
       diag(this.userData,'windows.runtime.extension.probe',evidence);
-      if(generation===this.generation&&this.entries.get('browser')?.child?.pid===pid){
-        const bh=await connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz');
-        if(generation===this.generation&&this.entries.get('browser')?.child?.pid===pid){
-          if(this.healthEvidence)this.healthEvidence.bh=bh;
-          this.browserVerificationFailure=ok?null:{pid,at:Date.now()};
-          this.readiness.chrome=ok;diag(this.userData,'windows.runtime.extension.readiness',{ready:ok});this.report();
+      if(generation===this.generation&&this.extensionKey()===key){
+        this.browserVerificationFailure=ok?null:{pid,key,at:Date.now()};
+        this.snapshots.invalidate('browser');
+        await this.snapshots.refresh('browser');
+        if(generation===this.generation&&this.extensionKey()===key){
+          diag(this.userData,'windows.runtime.extension.readiness',{ready:ok});this.report();
         }
       }
-      return ok&&generation===this.generation&&this.entries.get('browser')?.child?.pid===pid;
+      return ok&&generation===this.generation&&this.extensionKey()===key;
     })();
     this.browserProbe=task;
     try{return await task}finally{if(this.browserProbe===task)this.browserProbe=null}
@@ -434,16 +446,15 @@ class Runtime {
     if(!['terminalTunnel','browserTunnel'].includes(name)||!this.running)return false;
     const record=this.entries.get(name);
     if(!record?.child||record.child.exitCode!==null)return false;
-    const pid=record.child.pid,e=this.healthEvidence||{};
-    const local=name==='terminalTunnel'?e.t:e.b,health=name==='terminalTunnel'?e.tt:e.bt;
-    const key=['terminal','terminalTunnel','browser','proxy','browserTunnel'].map(n=>this.entries.get(n)?.child?.pid||0).join(':');
-    if(e.key!==key||!local||!connectionHealth.fresh(e.checkedAt,Date.now())||health==='auth'||health==='throttled')return false;
+    const pid=record.child.pid,channel=name==='terminalTunnel'?'terminal':'browser';
+    const key=this.channelKey(channel),e=this.snapshots.read(channel),local=e?.mcp,health=e?.tunnel;
+    if(!local||(channel==='browser'&&(!e.backend||!e.proxy))||!connectionHealth.fresh(e?.checkedAt,Date.now())||health==='auth'||health==='throttled')return false;
     if(!manual&&health!=='down')return false;
     const telemetry=await connectionHealth.readTelemetry(name==='terminalTunnel'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
     const busy=name==='terminalTunnel'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
-      (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0);
+      (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0||telemetry.browserQueue.quarantined);
     if(busy)return false;
-    if(this.entries.get(name)!==record||record.child?.pid!==pid)return false;
+    if(this.entries.get(name)!==record||record.child?.pid!==pid||this.channelKey(channel)!==key)return false;
     diag(this.userData,'windows.runtime.tunnel.recover',{service:name,manual});
     killOwnedTree(pid);return true;
   }
@@ -454,52 +465,41 @@ class Runtime {
     const generation=++this.generation;
     fs.mkdirSync(this.userData,{recursive:true});
     await Promise.all(CORE_SERVICES.map(name=>this.launch(name)));
-    // Wait for the real local listeners, not just a spawned process.
-    const pump=async()=>{
+    // Each channel publishes independently. Slow/failed browser probes do not
+    // delay terminal readiness, and stop/restart invalidates in-flight evidence.
+    const pump=async channel=>{
       if(!this.running||generation!==this.generation)return;
-      const active=name=>this.entries.get(name)?.child?.exitCode===null;
-      let terminalUrl;
-      try{terminalUrl=terminalEndpoint(this.paths.config)}catch{}
-      const key=['terminal','terminalTunnel','browser','proxy','browserTunnel'].map(n=>this.entries.get(n)?.child?.pid||0).join(':');
-      const [t,b,tt,bt,th,bh]=await Promise.all([
-        active('terminal')&&terminalUrl?mcpReady(terminalUrl,['terminal_exec']):false,
-        active('browser')&&active('proxy')?mcpReady('http://127.0.0.1:8940/mcp',['browser_tabs','browser_snapshot']):false,
-        active('terminalTunnel')?connectionHealth.tunnelHealth(path.join(this.paths.tunnels,'terminal-health.url')):'down',
-        active('browserTunnel')?connectionHealth.tunnelHealth(path.join(this.paths.tunnels,'browser-health.url')):'down',
-        active('terminal')?connectionHealth.readTelemetry('http://127.0.0.1:12848/health'):null,
-        active('proxy')?connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz'):null
-      ]);
-      if(!this.running||generation!==this.generation)return;
-      this.healthEvidence={key,checkedAt:Date.now(),t,b,tt,bt,th,bh};
-      const chrome=connectionHealth.browserEvidence(bh);
-      const next={terminalMcp:t===true,browserMcp:b===true,terminalTunnel:tt==='ready',browserTunnel:bt==='ready',chrome:chrome.state==='ready'?true:chrome.state==='failed'?false:null};
-      const health=this.connectionState();
-      for(const [channel,value] of Object.entries(health))this.healthHistory.observe(channel,value);
-      for(const [name,local,status] of [['terminalTunnel',t,tt],['browserTunnel',b,bt]]){
+      try{
+        const e=await this.snapshots.refresh(channel);
+        if(!e||!this.running||generation!==this.generation)return;
+        const name=this.channelNames(channel).at(-1),local=e.mcp,status=e.tunnel;
+        const health=this.connectionState()[channel];
+        this.healthHistory.observe(channel,health);
+        const next=this.readinessState();
+        const previous=this.readiness;
+        this.readiness={terminalMcp:next.terminalMcp,browserMcp:next.browserMcp,
+          terminalTunnel:next.terminalTunnel,browserTunnel:next.browserTunnel,chrome:next.chrome};
+        if(JSON.stringify(previous)!==JSON.stringify(this.readiness))diag(this.userData,'windows.runtime.readiness',this.readiness);
+        this.report();
         const budget=this.recoveryBudget[name]??={failures:0,attempts:[],next:0,successes:0};
         if(status==='ready'){budget.failures=0;if(++budget.successes>=2){budget.attempts=[];budget.next=0}}
-        else if(status==='down'&&local&&active(name)){
+        else if(status==='down'&&local&&this.active(name)){
           budget.successes=0;budget.failures++;const now=Date.now();budget.attempts=budget.attempts.filter(at=>now-at<3600000);
           if(budget.failures>=3&&budget.attempts.length<3&&now>=budget.next){
             if(await this.recoverTunnel(name)){budget.attempts.push(now);budget.next=now+60000*budget.attempts.length;budget.failures=0}
           }
         }else {budget.failures=0;budget.successes=0}
+        if(this.running&&generation===this.generation&&local&&this.channelNames(channel).slice(0,-1).every(n=>this.active(n))&&
+           !this.entries.get(name)?.child&&!this.entries.get(name)?.timer)this.launch(name);
+      }catch{
+        // The last completed snapshot expires naturally; never publish a
+        // fabricated healthy result for an unexpected probe exception.
+      }finally{
+        if(this.running&&generation===this.generation)this.healthTimers[channel]=setTimeout(()=>void pump(channel),5000);
       }
-      if(JSON.stringify(next)!==JSON.stringify(this.readiness)){
-        this.readiness=next;diag(this.userData,'windows.runtime.readiness',next);this.report();
-      }
-      if(t&&this.entries.get('terminal')?.child?.exitCode===null &&
-         !this.entries.get('terminalTunnel')?.child && !this.entries.get('terminalTunnel')?.timer)
-        this.launch('terminalTunnel');
-      if(b&&this.entries.get('proxy')?.child?.exitCode===null &&
-         this.entries.get('browser')?.child?.exitCode===null &&
-         !this.entries.get('browserTunnel')?.child && !this.entries.get('browserTunnel')?.timer)
-        this.launch('browserTunnel');
-      // Passive monitoring: no periodic tab creation or session reset.
-      this.report();
-      if(this.running&&generation===this.generation)this.healthTimer=setTimeout(pump,5000);
     };
-    await pump();
+    this.healthTimers={};
+    await Promise.all(['terminal','browser'].map(pump));
   }
   restart(){
     this.stop();
@@ -509,13 +509,13 @@ class Runtime {
     diag(this.userData,'windows.runtime.stop');
     this.running=false;
     this.generation=(this.generation||0)+1;
-    if(this.healthTimer)clearTimeout(this.healthTimer);
+    for(const timer of Object.values(this.healthTimers||{}))clearTimeout(timer);
     for(const item of this.entries.values()){
       if(item.timer)clearTimeout(item.timer);
       if(item.child&&item.child.exitCode===null)killOwnedTree(item.child.pid);
     }
     this.entries.clear();
-    this.healthEvidence=null;
+    for(const channel of ['terminal','browser'])this.snapshots.invalidate(channel);
     this.browserVerificationFailure=null;
     this.recoveryBudget={};
     this.readiness={terminalMcp:false,browserMcp:false,terminalTunnel:false,browserTunnel:false,chrome:null};

@@ -32,9 +32,10 @@ function render(data,received=false){
   mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов':'MCP не подтверждён');
   mark('terminal-tunnel',fresh(h.terminal)&&h.terminal.tunnel==='ready',
     fresh(h.terminal)?(h.terminal.tunnel==='ready'?'Туннель готов':h.terminal.reason||h.terminal.tunnel):'Нет актуальной проверки',t.tunnel.running&&rec.terminal?.status==='NEEDS_ATTENTION');
-  mark('playwright-browser',fresh(h.browser)&&h.browser.browser==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000,h.browser?.browser==='failed'?'Нет связи с расширением':browserOn?'Подключено':'Не подтверждено',p.browser.running&&!browserOn);
+  mark('playwright-browser',fresh(h.browser)&&h.browser.browser==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000,h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?'Очередь в карантине':h.browser?.browserReason==='BROWSER_QUEUE_BLOCKED'?'Очередь заблокирована':h.browser?.browser==='failed'?'Нет связи с расширением':browserOn?'Подключено':'Не подтверждено',p.browser.running&&!browserOn);
   const chromeState=p.browserSession?.browser || 'unknown';
-  const chromeDetail=chromeState==='connected'?'Chrome подключён':
+  const chromeDetail=h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?'Очередь в карантине: исход действия неизвестен':
+    h.browser?.browserReason==='BROWSER_QUEUE_BLOCKED'?'Очередь заблокирована':chromeState==='connected'?'Chrome подключён':
     chromeState==='degraded'?'Chrome: требуется восстановление':
     chromeState==='connecting'?'Chrome: подключение':
     chromeState==='recovering'?'Chrome: восстановление':'Chrome ещё не проверен';

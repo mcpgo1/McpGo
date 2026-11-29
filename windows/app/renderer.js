@@ -112,7 +112,7 @@ const message=(value,failed=false)=>{const m=$('message');m.textContent=value;m.
 let initialized=false;
 let lastOverview=null;
 const healthLabels={ready:'Готов',down:'Недоступен',starting:'Ожидание',auth:'Ошибка авторизации',throttled:'Ограничение запросов',unmonitored:'Не проверяется',unknown:'Не подтверждён',failed:'Ошибка'};
-const reasonLabels={SERVICE_STOPPED:'Служба остановлена',HEALTH_STALE:'Данные устарели',LOCAL_MCP_UNAVAILABLE:'MCP не отвечает',TUNNEL_AUTH:'Ошибка авторизации',TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_UNMONITORED:'Нет проверки туннеля',TUNNEL_THROTTLED:'Ограничение запросов',BROWSER_CONNECTION_FAILED:'Нет связи с расширением',BROWSER_NOT_RECENTLY_VERIFIED:'Браузер давно не проверялся',BROWSER_TELEMETRY_UNAVAILABLE:'Нет данных браузера'};
+const reasonLabels={SERVICE_STOPPED:'Служба остановлена',HEALTH_STALE:'Данные устарели',LOCAL_MCP_UNAVAILABLE:'MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',BROWSER_QUEUE_UNCONFIRMED:'Нет данных очереди Playwright',TUNNEL_AUTH:'Ошибка авторизации',TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_UNMONITORED:'Нет проверки туннеля',TUNNEL_THROTTLED:'Ограничение запросов',BROWSER_CONNECTION_FAILED:'Нет связи с расширением',BROWSER_NOT_RECENTLY_VERIFIED:'Браузер давно не проверялся',BROWSER_TELEMETRY_UNAVAILABLE:'Нет данных браузера'};
 function renderConnection(data){
  const h=data.readiness?.connectionHealth||{};
  for(const [id,channel] of [['terminal-health-detail','terminal'],['browser-health-detail','browser']]){

@@ -6,7 +6,7 @@
   SERVICE_STOPPED:'Служба остановлена',HEALTH_STALE:'Данные устарели',
   LOCAL_MCP_UNAVAILABLE:'Локальный MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',
   BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',
-  BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',TUNNEL_AUTH:'Требуется авторизация туннеля',
+  BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',BROWSER_QUEUE_UNCONFIRMED:'Нет данных очереди Playwright',TUNNEL_AUTH:'Требуется авторизация туннеля',
   TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_THROTTLED:'Ограничение запросов',
   TUNNEL_UNMONITORED:'Туннель не проверяется',TUNNEL_UNKNOWN:'Туннель не проверяется',
   BROWSER_CONNECTION_FAILED:'Нет связи с Chrome Extension',BROWSER_NOT_RECENTLY_VERIFIED:'Доступ к вкладкам давно не проверялся',
@@ -32,7 +32,7 @@
    state='recovering';reason=reason||'RECOVERING';
   }
   if(!Object.hasOwn(labels,state))state='unknown';
-  return {state,label:labels[state],reason:reason?reasons[reason]||reason:state==='ready'?'Локальная готовность подтверждена':'Соединение не подтверждено',
+  return {state,label:labels[state],reason:(reason?reasons[reason]||reason:state==='ready'?'Локальная готовность подтверждена':'Соединение не подтверждено')+(!['stale','stopped','unconfigured'].includes(state)&&c?.browserReason&&c.browserReason!==reason?' · '+(reasons[c.browserReason]||c.browserReason):''),
    lastSuccessAt:finite(c?.lastSuccessAt)?c.lastSuccessAt:null,
    nextRetryAt:state!=='stale'&&state!=='stopped'&&state!=='unconfigured'&&rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null};
  }

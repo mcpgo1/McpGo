@@ -127,6 +127,7 @@ struct ConnectionChannel: Decodable {
     let mcp: Bool
     let tunnel: String
     let browser: String?
+    let browserReason: String?
     let lastBrowserAt: Double?
     let lastCallAt: Double?
     func fresh(_ now: Date = Date()) -> Bool {
@@ -139,7 +140,7 @@ struct ConnectionChannel: Decodable {
         if browser != nil {
             guard let lastBrowserAt else { return false }
             let age = Date().timeIntervalSince1970 - lastBrowserAt / 1000
-            return age >= 0 && now.timeIntervalSince1970 * 1000 <= (expiresAt ?? checkedAt + 30000)0
+            return age >= 0 && age <= 300
         }
         return true
     }
@@ -169,6 +170,7 @@ struct ConnectionPresentation {
         "LOCAL_MCP_BACKEND_UNAVAILABLE": "Backend или прокси Playwright не отвечает",
         "BROWSER_QUEUE_QUARANTINED": "Очередь Playwright в карантине: исход действия неизвестен",
         "BROWSER_QUEUE_BLOCKED": "Очередь Playwright заблокирована",
+        "BROWSER_QUEUE_UNCONFIRMED": "Нет данных очереди Playwright",
         "TUNNEL_AUTH": "Требуется авторизация туннеля",
         "TUNNEL_DOWN": "Туннель не отвечает",
         "TUNNEL_STARTING": "Туннель не готов",
@@ -210,9 +212,10 @@ struct ConnectionPresentation {
             state = "recovering"; reason = reason ?? "RECOVERING"
         }
         if labels[state] == nil { state = "unknown" }
+        let extraReason = !["stale", "stopped", "unconfigured"].contains(state) && c?.browserReason != reason ? c?.browserReason : nil
         let next = !["stale", "stopped", "unconfigured"].contains(state) && rec?.desired == true ? rec?.nextRetryAt : nil
         return Self(state: state, label: labels[state] ?? "Не подтверждён",
-                    reason: reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальная готовность подтверждена" : "Соединение не подтверждено"),
+                    reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальная готовность подтверждена" : "Соединение не подтверждено")) + (extraReason.map { " · " + (reasons[$0] ?? $0) } ?? ""),
                     lastSuccessAt: c?.lastSuccessAt, nextRetryAt: next)
     }
     var detail: String {
@@ -782,8 +785,8 @@ private struct DashboardView: View {
             }
         }
         let h=model.state?.connectionHealth?.terminal
-        let mcp = h?.fresh(model.healthClock) == true && h?.mcp == true
-        let tunnel = h?.fresh(model.healthClock) == true && h?.tunnel == "ready"
+        let mcp = terminalView.state != "stale" && h?.fresh(model.healthClock) == true && h?.mcp == true
+        let tunnel = terminalView.state != "stale" && h?.fresh(model.healthClock) == true && h?.tunnel == "ready"
         return [
             ServiceLine(id:"oneshot", name:"Terminal MCP · PTY / Jobs", up:t.oneshot.running && mcp, status:!t.oneshot.running ? "Остановлен" : mcp ? "MCP готов" : "Не подтверждён", caution:t.oneshot.running && !mcp),
             ServiceLine(id:"terminal-tunnel", name:"Secure MCP tunnel", up:t.tunnel.running && tunnel, status:t.tunnel.running ? h?.tunnelLabel ?? "Не проверено" : "Остановлен", caution:t.tunnel.running && !tunnel)
@@ -796,7 +799,7 @@ private struct DashboardView: View {
             }
         }
         let h=model.state?.connectionHealth?.browser
-        let recent = h?.fresh(model.healthClock) == true
+        let recent = browserView.state != "stale" && h?.fresh(model.healthClock) == true
         let age = h?.lastBrowserAt.map { Date().timeIntervalSince1970 - $0/1000 }
         let browser = recent && h?.browser == "ready" && (age.map { $0 >= 0 && $0 <= 300 } ?? false)
         let mcp = recent && h?.mcp == true
