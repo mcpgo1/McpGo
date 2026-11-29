@@ -7,13 +7,13 @@
   LOCAL_MCP_UNAVAILABLE:'Локальный MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',
   BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',
   BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',BROWSER_QUEUE_UNCONFIRMED:'Нет данных очереди Playwright',TUNNEL_AUTH:'Требуется авторизация туннеля',TUNNEL_AUTH_REQUIRED:'Требуется авторизация туннеля',TUNNEL_REGION_RESTRICTED:'Провайдер ограничил подключение по региону',
-  TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_THROTTLED:'Ограничение запросов',
+  POLL_RETRYING:'Провайдер повторяет подключение',POLL_NOT_CONFIRMED:'Нет свежего успешного polling',POLL_EVIDENCE_UNAVAILABLE:'Нет данных о polling',TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_THROTTLED:'Ограничение запросов',
   TUNNEL_UNMONITORED:'Туннель не проверяется',TUNNEL_UNKNOWN:'Туннель не проверяется',
   BROWSER_CONNECTION_FAILED:'Нет связи с Chrome Extension',BROWSER_NOT_RECENTLY_VERIFIED:'Доступ к вкладкам давно не проверялся',
   BROWSER_TELEMETRY_UNAVAILABLE:'Нет телеметрии браузера',NOT_CONFIGURED:'Канал ещё не настроен',
   STOPPED_BY_USER:'Остановлено пользователем',NO_SNAPSHOT:'Нет актуальной проверки',RECOVERING:'Восстановление соединения'
  };
- const labels={ready:'Локально готов',stopped:'Остановлено',unconfigured:'Не настроено',stale:'Данные устарели',
+ const labels={ready:'Подключено',stopped:'Остановлено',unconfigured:'Не настроено',stale:'Данные устарели',
   auth:'Авторизация',degraded:'Не подтверждён',unknown:'Не подтверждён',recovering:'Восстановление'};
  function project(c,rec,configured,now=Date.now(),receivedAt=null){
   const checked=c?.checkedAt, expires=c?.expiresAt;
@@ -32,10 +32,10 @@
    state='recovering';reason=reason||'RECOVERING';
   }
   if(!Object.hasOwn(labels,state))state='unknown';
-  return {state,label:labels[state],reason:(reason?reasons[reason]||reason:state==='ready'?'Локальная готовность подтверждена':'Соединение не подтверждено')+(!['stale','stopped','unconfigured'].includes(state)&&c?.browserReason&&c.browserReason!==reason?' · '+(reasons[c.browserReason]||c.browserReason):''),
+  return {state,label:labels[state],reason:(reason?reasons[reason]||reason:state==='ready'?'Локальный MCP и связь с OpenAI подтверждены':'Соединение не подтверждено')+(!['stale','stopped','unconfigured'].includes(state)&&c?.browserReason&&c.browserReason!==reason?' · '+(reasons[c.browserReason]||c.browserReason):''),
    canRecover:fresh&&!panelExpired&&configured===true&&(rec?.desired!==false||rec?.intentSource==='new')&&c?.mcp===true&&!['auth','throttled'].includes(c.tunnel)&&!c.queue?.blocked&&!c.queue?.quarantined,
    lastSuccessAt:finite(c?.lastSuccessAt)?c.lastSuccessAt:null,
-   nextRetryAt:state!=='stale'&&state!=='stopped'&&state!=='unconfigured'&&rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null};
+   nextRetryAt:!['stale','stopped','unconfigured'].includes(state)?(finite(c?.nextPollAt)&&c.nextPollAt>=now?c.nextPollAt:rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null):null};
  }
  function detail(p,format=at=>new Date(at).toLocaleString('ru-RU')){
   return p.reason+' · Последняя успешная проверка: '+(p.lastSuccessAt==null?'—':format(p.lastSuccessAt))+

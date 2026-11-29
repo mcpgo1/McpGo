@@ -238,7 +238,7 @@ class Runtime {
     const tunnelRecord=this.entries.get(names.at(-1));
     const [mcp,tunnelProbe,telemetry,backend,proxy]=await Promise.all([
       this.active(names[0])&&(terminal||this.active(names[1]))&&url?mcpReady(url,terminal?['terminal_exec']:['browser_tabs','browser_snapshot']):false,
-      this.active(names.at(-1))?checkHealthFile(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url'),{polling:()=>this.entries.get(names.at(-1))===tunnelRecord?{denial:tunnelRecord.pollDenial??null}:null}):{health:'down',exited:true},
+      this.active(names.at(-1))?connectionHealth.boundedProbe(()=>checkHealthFile(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url'),{polling:()=>this.entries.get(names.at(-1))===tunnelRecord?{denial:tunnelRecord.pollDenial??null}:null}),10000,{health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE'}):{health:'down',exited:true},
       this.active(terminal?'terminal':'proxy')?connectionHealth.readTelemetry(terminal?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz'):null,
       terminal?null:this.active('browser')&&this.portProbe(ENDPOINTS.browser,450),
       terminal?null:this.active('proxy')&&this.portProbe(ENDPOINTS.proxy,450)

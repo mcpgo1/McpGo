@@ -135,6 +135,7 @@ struct ConnectionChannel: Decodable {
     let queue: Queue?
     let lastBrowserAt: Double?
     let lastCallAt: Double?
+    let nextPollAt: Double?
     func fresh(_ now: Date = Date()) -> Bool {
         guard let checkedAt else { return false }
         let age = now.timeIntervalSince1970 - checkedAt / 1000
@@ -180,6 +181,9 @@ struct ConnectionPresentation {
         "TUNNEL_AUTH": "Требуется авторизация туннеля",
         "TUNNEL_AUTH_REQUIRED": "Требуется авторизация туннеля",
         "TUNNEL_REGION_RESTRICTED": "Провайдер ограничил подключение по региону",
+        "POLL_RETRYING": "Провайдер повторяет подключение",
+        "POLL_NOT_CONFIRMED": "Нет свежего успешного polling",
+        "POLL_EVIDENCE_UNAVAILABLE": "Нет данных о polling",
         "TUNNEL_DOWN": "Туннель не отвечает",
         "TUNNEL_STARTING": "Туннель не готов",
         "TUNNEL_THROTTLED": "Ограничение запросов",
@@ -194,7 +198,7 @@ struct ConnectionPresentation {
         "RECOVERING": "Восстановление соединения",
     ]
     static let labels = [
-        "ready": "Локально готов",
+        "ready": "Подключено",
         "stopped": "Остановлено",
         "unconfigured": "Не настроено",
         "stale": "Данные устарели",
@@ -221,9 +225,9 @@ struct ConnectionPresentation {
         }
         if labels[state] == nil { state = "unknown" }
         let extraReason = !["stale", "stopped", "unconfigured"].contains(state) && c?.browserReason != reason ? c?.browserReason : nil
-        let next = !["stale", "stopped", "unconfigured"].contains(state) && rec?.desired == true ? rec?.nextRetryAt : nil
+        let next = !["stale", "stopped", "unconfigured"].contains(state) ? (c?.nextPollAt.flatMap { $0 >= now ? $0 : nil } ?? (rec?.desired == true ? rec?.nextRetryAt : nil)) : nil
         return Self(state: state, label: labels[state] ?? "Не подтверждён",
-                    reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальная готовность подтверждена" : "Соединение не подтверждено")) + (extraReason.map { " · " + (reasons[$0] ?? $0) } ?? ""),
+                    reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальный MCP и связь с OpenAI подтверждены" : "Соединение не подтверждено")) + (extraReason.map { " · " + (reasons[$0] ?? $0) } ?? ""),
                     lastSuccessAt: c?.lastSuccessAt, nextRetryAt: next,
                     canRecover: fresh && !panelExpired && configured == true && (rec?.desired != false || rec?.intentSource == "new") && c?.mcp == true && c?.tunnel != "auth" && c?.tunnel != "throttled" && c?.queue?.blocked != true && c?.queue?.quarantined != true)
     }
@@ -889,7 +893,7 @@ private struct DashboardView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Локальные подключения")
                                 .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Palette.ink)
-                            Text(activeCount == 2 ? "Локальная готовность подтверждена" : activeCount == 1 ? "Одна система готова" : "Нет подтверждённых подключений")
+                            Text(activeCount == 2 ? "Локальный MCP и связь с OpenAI подтверждены" : activeCount == 1 ? "Одна система готова" : "Нет подтверждённых подключений")
                                 .font(.system(size: 11.5)).foregroundStyle(Palette.muted)
                         }
                         Spacer(minLength: 8)

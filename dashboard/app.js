@@ -27,7 +27,7 @@ function render(data,received=false){
     const el=$(group+'-state'); el.textContent=view.label;el.className='state'+(on?' on':['stopped','unconfigured'].includes(view.state)?'':' partial');
     $(group+'-health-detail').textContent=presentation.detail(view);
     const block=document.querySelector('[data-group="'+group+'"]');
-    for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working||(data.busy&&now-receivedAt<=30000)||(btn.dataset.action==='recover-tunnel'&&!view.canRecover);
+    for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working||((Array.isArray(data.busyChannels)?data.busyChannels.includes(group):data.busy)&&now-receivedAt<=30000)||(btn.dataset.action==='recover-tunnel'&&!view.canRecover);
   }
   mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов'+(Number.isInteger(data.terminalActivity?.active_requests)?' · PTY: '+data.terminalActivity.interactive_sessions+' · Запросы: '+data.terminalActivity.active_requests+' · Jobs: '+(data.terminalActivity.jobs?.active??'?'):'')+(data.terminalActivity?.lost_interactive_sessions?' · Потеряны PTY: '+data.terminalActivity.lost_interactive_sessions:''):'MCP не подтверждён');
   mark('terminal-tunnel',fresh(h.terminal)&&h.terminal.tunnel==='ready',

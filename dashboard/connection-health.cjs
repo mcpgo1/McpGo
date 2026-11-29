@@ -75,13 +75,20 @@ async function requireMcp(url,required,fetchImpl=fetch){
   }
   return true;
 }
-async function probeMcp(...args){try{return await requireMcp(...args)}catch{return false}}
+// A read-only probe must release its caller even if a transport ignores abort.
+function boundedProbe(work,timeoutMs,fallback){
+  let timer;
+  const deadline=new Promise(resolve=>{timer=setTimeout(()=>resolve(fallback),timeoutMs)});
+  const result=Promise.resolve().then(work).catch(()=>fallback);
+  return Promise.race([result,deadline]).finally(()=>clearTimeout(timer));
+}
+async function probeMcp(...args){return boundedProbe(()=>requireMcp(...args),8500,false)}
 
 // Independent single-flight channels. Every read observes identity, so a PID
 // change immediately invalidates the old evidence even before the next probe.
 class HealthSnapshots {
-  constructor(identity,collect,clock=Date.now){
-    this.identity=identity;this.collect=collect;this.clock=clock;
+  constructor(identity,collect,clock=Date.now,timeoutMs=12000){
+    this.identity=identity;this.collect=collect;this.clock=clock;this.timeoutMs=timeoutMs;
     this.channels={terminal:{generation:0},browser:{generation:0}};
   }
   invalidate(channel){
@@ -98,15 +105,19 @@ class HealthSnapshots {
     const state=this.sync(channel);
     if(state.flight)return state.flight;
     const generation=state.generation;
-    const flight=Promise.resolve().then(()=>this.collect(channel)).then(value=>{
+    let timer;
+    const deadline=new Promise(resolve=>{timer=setTimeout(()=>resolve(null),this.timeoutMs)});
+    const collect=Promise.resolve().then(()=>this.collect(channel)).catch(()=>null);
+    const flight=Promise.race([collect,deadline]).then(value=>{
       const current=this.sync(channel);
-      if(current.generation!==generation)return null;
+      if(current.generation!==generation||!value)return null;
       const now=this.clock(),previous=current.snapshot;
       const healthy=value.mcp===true&&value.tunnel==='ready'&&
         (channel==='terminal'||value.backend===true&&value.proxy===true&&browserEvidence(value.telemetry,now,value.failedAt).state==='ready');
       return current.snapshot=Object.freeze({...value,checkedAt:now,expiresAt:now+FRESH_MS,generation,
         lastSuccessAt:healthy?(Number.isFinite(value.tunnelProbe?.lastPollAt)?value.tunnelProbe.lastPollAt:now):previous?.lastSuccessAt??null});
     }).finally(()=>{
+      clearTimeout(timer);
       if(state.flight===flight)state.flight=null;
     });
     state.flight=flight;
@@ -122,14 +133,15 @@ function snapshotHealth(channel,running,data,now=Date.now(),failedAt=null){
     lastCallAt:d.telemetry?.lastSuccessfulCallAt,
     browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now);
   if(result.state==='auth'&&['TUNNEL_REGION_RESTRICTED','TUNNEL_AUTH_REQUIRED'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;
+  if(result.reason==='TUNNEL_STARTING'&&['POLL_RETRYING','POLL_NOT_CONFIRMED','POLL_EVIDENCE_UNAVAILABLE'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;
   return {...result,generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null,
-    lastTunnelPollAt:d.tunnelProbe?.lastPollAt??null,tunnelReason:d.tunnelProbe?.reason??null};
+    lastTunnelPollAt:d.tunnelProbe?.lastPollAt??null,tunnelReason:d.tunnelProbe?.reason??null,tunnelSource:d.tunnelProbe?.source??null,nextPollAt:d.tunnelProbe?.nextPollAt??null};
 }
 async function readTelemetry(url,fetchImpl=fetch){
-  try{
+  return boundedProbe(async()=>{
     const r=await fetchImpl(url,{redirect:'error',signal:AbortSignal.timeout(1500)});
     return r.ok?await r.json():null;
-  }catch{return null}
+  },2000,null);
 }
 async function tunnelHealth(file,fetchImpl=fetch){
   try{
@@ -174,4 +186,4 @@ class HealthHistory {
   }
   snapshot(){return this.events.slice(-20)}
 }
-module.exports={HealthSnapshots,snapshotHealth,decodeMcpResponse,requireMcp,evaluate,browserEvidence,fresh,probeMcp,tunnelHealth,readTelemetry,HealthHistory,FRESH_MS,BROWSER_FRESH_MS};
+module.exports={boundedProbe,HealthSnapshots,snapshotHealth,decodeMcpResponse,requireMcp,evaluate,browserEvidence,fresh,probeMcp,tunnelHealth,readTelemetry,HealthHistory,FRESH_MS,BROWSER_FRESH_MS};
