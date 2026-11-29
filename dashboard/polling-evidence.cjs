@@ -1,6 +1,7 @@
 'use strict';
 // Only fixed fields from the bundled client's loopback Prometheus endpoint and
 // its own stderr. Do not persist or return raw logs, metric labels or secrets.
+const fs=require('node:fs');
 const MAX_METRICS=512*1024, MAX_LOG=64*1024;
 const POLL_MAX_AGE_MS=120000;
 function parseMetrics(text){
@@ -38,7 +39,13 @@ function assessPolling(metrics,stderr,now=Date.now()){
   const m=parseMetrics(metrics);
   if(!m||m.startedAt>now||m.lastPollAt>now||m.lastPollAt!==null&&m.lastPollAt<m.startedAt)
     return {health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE'};
-  const e=parsePollDenial(stderr);
+  const captured=stderr&&typeof stderr==='object'&&Object.hasOwn(stderr,'denial');
+  const e=captured?stderr.denial:parsePollDenial(stderr);
+  // At process-start second precision a previous generation is ambiguous,
+  // not affirmative evidence of readiness.
+  if(e&&e.at===Math.floor(m.startedAt/1000)*1000&&e.at<m.startedAt&&
+     (m.lastPollAt===null||Math.floor(m.lastPollAt/1000)*1000<=e.at))
+    return {health:'starting',reason:'POLL_GENERATION_AMBIGUOUS',lastPollAt:m.lastPollAt};
   // A log line records only whole seconds. Exclude an earlier process,
   // and require a strictly later successful second to clear a denial.
   if(e&&e.at>=Math.ceil(m.startedAt/1000)*1000&&e.at<=now&&
@@ -49,8 +56,35 @@ function assessPolling(metrics,stderr,now=Date.now()){
     return {health:'starting',reason:'POLL_NOT_CONFIRMED',lastPollAt:m.lastPollAt};
   // If log is unavailable, don't assert remote readiness based on a possibly
   // preceding successful poll. Caller must supply an owned stderr snapshot.
-  if(typeof stderr!=='string'||Buffer.byteLength(stderr)>MAX_LOG)
+  if(!captured&&(typeof stderr!=='string'||Buffer.byteLength(stderr)>MAX_LOG))
     return {health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE',lastPollAt:m.lastPollAt};
   return {health:'ready',lastPollAt:m.lastPollAt};
 }
-module.exports={parseMetrics,parsePollDenial,assessPolling,MAX_METRICS,MAX_LOG,POLL_MAX_AGE_MS};
+// Read the owned launcher log, never a user-supplied path from the health URL.
+function ownedLogTail(file){
+ let fd;
+ try{
+   fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+   const st=fs.fstatSync(fd);
+   if(!st.isFile()||st.uid!==process.getuid())return null;
+   const start=Math.max(0,st.size-MAX_LOG),buf=Buffer.alloc(st.size-start);
+   const n=fs.readSync(fd,buf,0,buf.length,start);
+   let text=buf.subarray(0,n).toString('utf8');
+   if(start>0){const i=text.indexOf('\n');if(i<0)return null;text=text.slice(i+1)}
+   // Incomplete final lines are not evidence.
+   if(text&&!text.endsWith('\n'))text=text.slice(0,text.lastIndexOf('\n')+1);
+   return text;
+ }catch{return null}finally{if(fd!==undefined)fs.closeSync(fd)}
+}
+async function readMetrics(response){
+ if(!response.ok||!response.body)return null;
+ const reader=response.body.getReader();let length=0;const chunks=[];
+ try{
+   for(;;){const {done,value}=await reader.read();if(done)break;
+     length+=value.byteLength;if(length>MAX_METRICS){await reader.cancel();return null}
+     chunks.push(Buffer.from(value));
+   }
+   return Buffer.concat(chunks,length).toString('utf8');
+ }finally{reader.releaseLock()}
+}
+module.exports={ownedLogTail,readMetrics,parseMetrics,parsePollDenial,assessPolling,MAX_METRICS,MAX_LOG,POLL_MAX_AGE_MS};

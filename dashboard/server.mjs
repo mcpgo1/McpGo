@@ -11,6 +11,7 @@ import {TunnelRecovery as LegacyRecovery} from './tunnel-recovery-legacy.mjs';
 import {checkHealthFile} from './tunnel-health.mjs';
 import {mcpVersions} from './mcp-versions.mjs';
 import connectionHealth from './connection-health.cjs';
+import pollingEvidence from './polling-evidence.cjs';
 import {execFile} from 'node:child_process';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -168,7 +169,7 @@ const snapshots=new connectionHealth.HealthSnapshots(channelKey,async channel=>{
   const local=services[0].running&&(terminal||services[1].running);
   const [mcp,tunnelProbe,telemetry,backend,proxy]=await Promise.all([
     local&&url?connectionHealth.probeMcp(url,terminal?['terminal_exec']:['browser_tabs','browser_snapshot']):false,
-    services.at(-1).running?checkHealthFile(RECOVERY_URL_FILES[terminal?'terminal':'playwright']):{health:'down',exited:true},
+    services.at(-1).running?checkHealthFile(RECOVERY_URL_FILES[terminal?'terminal':'playwright'],{polling:()=>pollingEvidence.ownedLogTail(path.join(os.homedir(),'Library','Logs','McpGo',RECOVERY_LABELS[terminal?'terminal':'playwright']+'.err.log'))}):{health:'down',exited:true},
     (terminal?services[0]:services[1]).running?connectionHealth.readTelemetry(terminal?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz'):null,
     terminal?null:services[0].running&&alive(ports.browser),
     terminal?null:services[1].running&&alive(ports.proxy)

@@ -89,7 +89,7 @@ export class TunnelRecovery {
       s.failures=0;s.nextRetryAt=null;return;
     }
     if(p.health==='ready') {
-      s.status='CONNECTED';s.lastHealthyAt=now;s.failures=0;
+      s.status='CONNECTED';s.lastHealthyAt=Number.isFinite(p.lastPollAt)?p.lastPollAt:now;s.failures=0;
       s.notReadySince=null;s.nextRetryAt=null;s.lastProblem=null;
       s.successes=Math.min(s.successes+1,2);
       if(s.successes===2)s.attempts=[];return;

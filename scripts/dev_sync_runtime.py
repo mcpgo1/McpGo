@@ -15,7 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "dashboard/connection-health.cjs", "dashboard/server.mjs", "dashboard/index.html", "dashboard/mcp-health.mjs",
-    "dashboard/tunnel-recovery.mjs", "dashboard/tunnel-health.mjs", "dashboard/tunnel-health.cjs", "dashboard/tunnel-recovery.cjs", "dashboard/tunnel-recovery-legacy.mjs",
+    "dashboard/tunnel-recovery.mjs", "dashboard/tunnel-health.mjs", "dashboard/tunnel-health.cjs", "dashboard/polling-evidence.cjs", "dashboard/tunnel-recovery.cjs", "dashboard/tunnel-recovery-legacy.mjs",
     "dashboard/mcp-versions.mjs", "dashboard/app.js",
     "terminal/interactive_runtime.cjs", "terminal/stateless_server.js",
     "terminal/job_runtime.js", "terminal/job_worker.js",

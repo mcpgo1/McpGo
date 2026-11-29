@@ -117,7 +117,7 @@ class TunnelRecovery {
     slot.exit=false;
     if(p.health==='auth'){s.authBlocked=true;s.status='AUTH_REQUIRED';s.lastProblem='AUTH_REQUIRED';s.failures=0;return}
     if(p.health==='ready'&&!exited&&!manual){
-      s.authBlocked=false;s.rateLimitedUntil=null;s.status='CONNECTED';s.lastHealthyAt=now;s.failures=0;s.notReadySince=null;s.nextRetryAt=null;s.lastProblem=null;
+      s.authBlocked=false;s.rateLimitedUntil=null;s.status='CONNECTED';s.lastHealthyAt=Number.isFinite(p.lastPollAt)?p.lastPollAt:now;s.failures=0;s.notReadySince=null;s.nextRetryAt=null;s.lastProblem=null;
       if(++s.successes>=2){s.successes=2;s.attempts=[]}return;
     }
     s.successes=0;

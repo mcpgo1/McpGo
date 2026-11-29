@@ -105,7 +105,7 @@ class HealthSnapshots {
       const healthy=value.mcp===true&&value.tunnel==='ready'&&
         (channel==='terminal'||value.backend===true&&value.proxy===true&&browserEvidence(value.telemetry,now,value.failedAt).state==='ready');
       return current.snapshot=Object.freeze({...value,checkedAt:now,expiresAt:now+FRESH_MS,generation,
-        lastSuccessAt:healthy?now:previous?.lastSuccessAt??null});
+        lastSuccessAt:healthy?(Number.isFinite(value.tunnelProbe?.lastPollAt)?value.tunnelProbe.lastPollAt:now):previous?.lastSuccessAt??null});
     }).finally(()=>{
       if(state.flight===flight)state.flight=null;
     });
@@ -121,7 +121,8 @@ function snapshotHealth(channel,running,data,now=Date.now(),failedAt=null){
       blocked:d.telemetry.browserQueue.blocked===true,quarantined:d.telemetry.browserQueue.quarantined===true}:null,
     lastCallAt:d.telemetry?.lastSuccessfulCallAt,
     browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now),
-    generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null};
+    generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null,
+    lastTunnelPollAt:d.tunnelProbe?.lastPollAt??null,tunnelReason:d.tunnelProbe?.reason??null};
 }
 async function readTelemetry(url,fetchImpl=fetch){
   try{

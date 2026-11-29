@@ -11,6 +11,7 @@ const shared=name=>require(fs.existsSync(path.resolve(__dirname,'../../dashboard
   path.resolve(__dirname,'../../dashboard',name):path.join(process.resourcesPath,'mcpgo-runtime/dashboard',name));
 const {TunnelRecovery,recoveryMode}=shared('tunnel-recovery.cjs');
 const {checkHealthFile}=shared('tunnel-health.cjs');
+const {parsePollDenial}=shared('polling-evidence.cjs');
 const tunnelNames={terminal:'terminalTunnel',playwright:'browserTunnel'};
 const channelFor=name=>Object.keys(tunnelNames).find(t=>tunnelNames[t]===name);
 const ENDPOINTS=Object.freeze({terminal:12848,browser:8931,autosendBrowser:8932,proxy:8940,autosend:8972,messaging:8971});
@@ -221,9 +222,10 @@ class Runtime {
     const terminal=channel==='terminal',names=this.channelNames(channel);
     let url;
     try{url=terminal?terminalEndpoint(this.paths.config):'http://127.0.0.1:8940/mcp'}catch{}
+    const tunnelRecord=this.entries.get(names.at(-1));
     const [mcp,tunnelProbe,telemetry,backend,proxy]=await Promise.all([
       this.active(names[0])&&(terminal||this.active(names[1]))&&url?mcpReady(url,terminal?['terminal_exec']:['browser_tabs','browser_snapshot']):false,
-      this.active(names.at(-1))?checkHealthFile(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url')):{health:'down',exited:true},
+      this.active(names.at(-1))?checkHealthFile(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url'),{polling:()=>this.entries.get(names.at(-1))===tunnelRecord?{denial:tunnelRecord.pollDenial??null}:null}):{health:'down',exited:true},
       this.active(terminal?'terminal':'proxy')?connectionHealth.readTelemetry(terminal?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz'):null,
       terminal?null:this.active('browser')&&this.portProbe(ENDPOINTS.browser,450),
       terminal?null:this.active('proxy')&&this.portProbe(ENDPOINTS.proxy,450)
@@ -464,6 +466,10 @@ class Runtime {
               continue;
             }
             if(pending.endsWith('\n')){
+              if(kind==='stderr'&&channel&&this.entries.get(name)===record){
+                const denial=parsePollDenial(pending);
+                if(denial&&(!record.pollDenial||denial.at>=record.pollDenial.at))record.pollDenial=denial;
+              }
               diag(this.userData,'windows.runtime.process.line',{
                 service:name,stream:kind,text:scrub(pending)});
               pending='';
