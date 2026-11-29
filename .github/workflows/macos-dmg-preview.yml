@@ -21,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          python3 scripts/build_release_dmg.py --version 2.1.4
+          python3 scripts/build_release_dmg.py --version 2.1.5
           mkdir -p preview
           cp release/dist/*-UNSIGNED-TEST-ONLY.dmg preview/
           git rev-parse HEAD > preview/source-sha.txt

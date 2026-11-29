@@ -211,8 +211,8 @@
 | `windows/app/updates.cjs` | 54 | `09dc73bf45d81206` |
 | `windows/app/wizard-doctor.cjs` | 15 | `18016e0c400ee70b` |
 | `windows/onboarding_cli.py` | 141 | `ff9d2814a868423a` |
-| `windows/package-lock.json` | 3682 | `5e65bb37f274170a` |
-| `windows/package.json` | 160 | `9ab8e1d0f8ca0e00` |
+| `windows/package-lock.json` | 3682 | `656c222c37b85300` |
+| `windows/package.json` | 160 | `ee5b5ad9814fbfea` |
 | `windows/prepare-runtime.py` | 106 | `2a4f75319f0ddac8` |
 | `windows/tests/browser-agent-parity.test.cjs` | 43 | `05db9f408f33cf93` |
 | `windows/tests/browser-compat.test.cjs` | 23 | `1b55c2f4f5cb86b0` |
