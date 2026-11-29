@@ -66,6 +66,8 @@ const tool = {
 };
 
 let active = 0;
+let activeRequests = 0;
+const serverInstance = crypto.randomUUID();
 // Preserve the familiar terminal_exec API, but run commands through the SAME
 // durable job engine as job_start. This creates recoverable IDs automatically.
 // An HTTP/MCP disconnect never kills or replays an existing command.
@@ -132,6 +134,10 @@ const server = http.createServer(async (req, res) => {
       mode: 'unified-terminal-mcp',
       active,
       interactive_sessions:interactive.sessionCount(),
+      active_requests:activeRequests,
+      server_instance:serverInstance,
+      lost_interactive_sessions:interactive.lostCount(),
+      jobs:jobs.activity(),
       observedWireCalls:{...observedWireCalls},lastSuccessfulCallAt
     });
   }
@@ -146,6 +152,13 @@ const server = http.createServer(async (req, res) => {
     return respond(res, 405, { error: 'METHOD_NOT_ALLOWED' });
   }
 
+  activeRequests++;
+  // A disconnected caller does not finish the local handler; conversely a
+  // completed handler may still have an HTTP response to flush.
+  let handled=false,flushed=false;
+  const finish=()=>{if(!flushed){flushed=true;if(handled)activeRequests--}};
+  res.once('finish',finish);
+  res.once('close',finish);
   try {
     const chunks = [];
     let size = 0;
@@ -250,11 +263,12 @@ const server = http.createServer(async (req, res) => {
       : {jsonrpc:'2.0',id,result});
   } catch (error) {
     return respond(res, 400, { error: error.message });
-  }
+  } finally {handled=true;if(flushed)activeRequests--}
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log('ChatTerminalHub OneShot listening on 127.0.0.1:12848');
+  interactive.initializeLedger();
+  console.log('ChatTerminalHub OneShot listening on 127.0.0.1:'+PORT);
 });
 
 function stopServer(){

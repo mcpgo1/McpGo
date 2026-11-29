@@ -15,7 +15,7 @@ const sparePort=()=>new Promise(resolve=>{
 const port=await sparePort();
 const binary=fileURLToPath(new URL('../stateless_server.js',import.meta.url));
 const processMcp=spawn(process.execPath,[binary],{env:{...process.env,
- MCPGO_ONESHOT_PORT:String(port),MCPGO_ONESHOT_CONFIG:config,MCPGO_JOB_ROOT:data,
+ MCPGO_ONESHOT_PORT:String(port),MCPGO_ONESHOT_CONFIG:config,MCPGO_TERMINAL_CONFIG:path.join(root,'terminal.json'),MCPGO_JOB_ROOT:data,
  MCPGO_TERMINAL_SYNC_WAIT_MS:'750'},
  stdio:['ignore','pipe','pipe']});
 let stderr='';processMcp.stderr.on('data',b=>stderr+=b.toString().slice(-800));

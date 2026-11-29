@@ -75,7 +75,7 @@ class TunnelRecovery {
     if(!this.running||!this.targets[t].desired)return;
     const slot=this.slots[t];this.cancel(t);
     if(slot.flight){slot.pending=true;return}
-    void this.run(t).catch(()=>{}); 
+    void this.run(t).catch(()=>{});
   }
   manual(t){
     if(!this.targets[t]?.desired||this.slots[t].flight||this.mode==='shadow')return Promise.resolve(false);

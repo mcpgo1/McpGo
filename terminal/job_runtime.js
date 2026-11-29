@@ -204,6 +204,22 @@ function recent(args={}){
  return {jobs,count:jobs.length,limit,
   note:'Read-only registry. Recover job_id here, then use job_status/job_logs; never rerun an uncertain command.'};
 }
+// Aggregate only metadata, independently of HTTP requests and PTY sessions.
+function activity(){
+ const counts={active:0,uncertain:0};
+ let entries;
+ try{entries=fs.readdirSync(ROOT,{withFileTypes:true})}
+ catch(e){return e.code==='ENOENT'?counts:{active:null,uncertain:null}}
+ for(const e of entries){
+  if(!e.isDirectory()||!JOB_ID_PATTERN.test(e.name))continue;
+  try{
+   const {state}=summarize(e.name);
+   if(['queued','starting','running','cancelling'].includes(state))counts.active++;
+   else if(['unknown','stalled'].includes(state))counts.uncertain++;
+  }catch{counts.uncertain++}
+ }
+ return counts;
+}
 function cancel(args){
  const job_id=validateId(args?.job_id);
  const m=summarize(job_id);
@@ -372,4 +388,4 @@ function recover(args={}){
  note:'Only registered McpGo operations are recoverable. Never replay an unknown shell command or browser action.'}
 }
 function lockStatus(args={}){return args.resource_key!==undefined?locks.inspect(args.resource_key):locks.list(args)}
-module.exports={tools,startJob,getStatus,recent,cancel,result,output,watch,logs,recover,lockStatus,atomicWrite,dir,ensureRoot,readMeta};
+module.exports={activity,tools,startJob,getStatus,recent,cancel,result,output,watch,logs,recover,lockStatus,atomicWrite,dir,ensureRoot,readMeta};

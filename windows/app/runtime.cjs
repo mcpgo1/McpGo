@@ -6,6 +6,7 @@ const {spawn,spawnSync}=require('node:child_process');
 const {record:diag,register,scrub}=require('./diagnostics.cjs');
 const sourceHealth=path.resolve(__dirname,'../../dashboard/connection-health.cjs');
 const connectionHealth=require(fs.existsSync(sourceHealth)?sourceHealth:path.join(process.resourcesPath,'mcpgo-runtime/dashboard/connection-health.cjs'));
+const terminalDrain=require(path.join(path.dirname(fs.existsSync(sourceHealth)?sourceHealth:path.join(process.resourcesPath,'mcpgo-runtime/dashboard/connection-health.cjs')),'terminal-drain.cjs'));
 
 const shared=name=>require(fs.existsSync(path.resolve(__dirname,'../../dashboard',name))?
   path.resolve(__dirname,'../../dashboard',name):path.join(process.resourcesPath,'mcpgo-runtime/dashboard',name));
@@ -173,8 +174,9 @@ class Runtime {
     this.replacing.add(name);
     try{
       if(p.pid){
-        const telemetry=await connectionHealth.readTelemetry(channel==='terminal'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
-        const busy=channel==='terminal'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
+        const localPid=this.entries.get('terminal')?.child?.pid;
+        const telemetry=channel==='terminal'?null:await connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz');
+        const busy=channel==='terminal'?!(await terminalDrain.drainTerminal({read:()=>connectionHealth.readTelemetry('http://127.0.0.1:12848/health'),canAct:()=>owns()&&localPid!=null&&this.entries.get('terminal')?.child?.pid===localPid})):
           (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0||telemetry.browserQueue.quarantined);
         if(busy||!owns())return false;
         killOwnedTree(p.pid);
@@ -237,11 +239,11 @@ class Runtime {
         this.snapshots.read(channel),now,channel==='browser'&&failure?.key===this.extensionKey()?failure.at:null)]));
   }
   readinessState(){
-    const h=this.connectionState();
+    const h=this.connectionState(),te=this.snapshots.read('terminal'),activity=connectionHealth.fresh(te?.checkedAt,Date.now())?te.telemetry:null;
     return {...this.readiness,terminalMcp:h.terminal.mcp,terminalTunnel:h.terminal.tunnel==='ready',
       browserMcp:h.browser.mcp,browserTunnel:h.browser.tunnel==='ready',
       chrome:h.browser.browser==='ready'?true:h.browser.browser==='failed'?false:null,
-      connectionHealth:h,history:this.healthHistory.snapshot()};
+      connectionHealth:h,terminalActivity:activity?{active_requests:activity.active_requests,interactive_sessions:activity.interactive_sessions,jobs:activity.jobs,lost_interactive_sessions:activity.lost_interactive_sessions}:null,history:this.healthHistory.snapshot()};
   }
   state(){const snapshot={};for(const name of ['terminal','browser','proxy','autosendBrowser','autosend','messaging','terminalTunnel','browserTunnel']){
     snapshot[name]=this.entries.get(name)?.state||'stopped';
@@ -512,7 +514,7 @@ class Runtime {
     record.timer=setTimeout(()=>this.launch(name),wait);
     this.report();
   }
-  async recoverTunnel(name,{manual=false}={}){
+  async recoverTunnel(name,{manual=false,allowed=()=>true}={}){
     if(!['terminalTunnel','browserTunnel'].includes(name)||!this.running)return false;
     if(this.recoveryMode==='active'){
       if(!manual)return false;
@@ -524,11 +526,13 @@ class Runtime {
     const key=this.channelKey(channel),e=this.snapshots.read(channel),local=e?.mcp,health=e?.tunnel;
     if(!local||(channel==='browser'&&(!e.backend||!e.proxy))||!connectionHealth.fresh(e?.checkedAt,Date.now())||health==='auth'||health==='throttled')return false;
     if(!manual&&health!=='down')return false;
-    const telemetry=await connectionHealth.readTelemetry(name==='terminalTunnel'?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz');
-    const busy=name==='terminalTunnel'?(telemetry?.active!==0||telemetry?.interactive_sessions!==0):
+    const generation=this.generation,localPid=this.entries.get('terminal')?.child?.pid;
+    const owns=()=>allowed()&&this.running&&this.generation===generation&&this.entries.get(name)===record&&record.child?.pid===pid&&this.channelKey(channel)===key;
+    const telemetry=channel==='terminal'?null:await connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz');
+    const busy=channel==='terminal'?!(await terminalDrain.drainTerminal({read:()=>connectionHealth.readTelemetry('http://127.0.0.1:12848/health'),canAct:()=>owns()&&localPid!=null&&this.entries.get('terminal')?.child?.pid===localPid})):
       (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0||telemetry.browserQueue.quarantined);
     if(busy)return false;
-    if(this.entries.get(name)!==record||record.child?.pid!==pid||this.channelKey(channel)!==key)return false;
+    if(!owns())return false;
     diag(this.userData,'windows.runtime.tunnel.recover',{service:name,manual});
     killOwnedTree(pid);return true;
   }

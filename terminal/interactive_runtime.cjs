@@ -13,6 +13,36 @@ const MAX_SESSIONS = 12;
 const MAX_TEXT = 262144;
 const MAX_BODY = 70000;
 const sessions = new Map();
+// Never persist raw session capabilities or shell data. A previous process's
+// live sessions become lost receipts; a new PTY must be explicitly requested.
+const ledgerPath=CONFIG_PATH+'.pty-ledger.json';
+let ledger={active:{},lost:{}};
+const fingerprint=key=>crypto.createHash('sha256').update(key).digest('hex');
+function persistLedger(){
+  const temp=ledgerPath+'.'+crypto.randomUUID()+'.tmp';
+  try {
+    fs.writeFileSync(temp,JSON.stringify(ledger),{mode:0o600,flag:'wx'});
+    fs.renameSync(temp,ledgerPath);
+  }finally{try{fs.unlinkSync(temp)}catch(e){if(e.code!=='ENOENT')throw e}}
+}
+function initializeLedger(){
+  try {
+    const previous=JSON.parse(fs.readFileSync(ledgerPath,'utf8'));
+    ledger={active:{},lost:{...previous.lost,...previous.active}};
+    // Bounded historical receipts, not active PTY state.
+    ledger.lost=Object.fromEntries(Object.entries(ledger.lost).slice(-256));
+  }catch(e){if(e.code!=='ENOENT')throw e}
+  persistLedger();
+}
+function forgetActive(id){
+  if(Object.hasOwn(ledger.active,id)){delete ledger.active[id];persistLedger()}
+}
+function forgetExited(id){
+  try{forgetActive(id)}catch(e){console.error('PTY ledger update failed:',e.code||'WRITE_FAILED')}
+}
+function wasLost(id,key){
+  return typeof id==='string'&&typeof key==='string'&&Object.hasOwn(ledger.lost,id)&&equal(fingerprint(key),ledger.lost[id]);
+}
 
 function secret() { return crypto.randomBytes(32).toString('hex'); }
 function config() {
@@ -37,6 +67,8 @@ function createSession(name) {
     {HOME:os.homedir(),USER:user,LOGNAME:user,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',TERM:'xterm-256color',LANG:'en_US.UTF-8'};
   const cmd=platform.isWindows()?process.execPath:(process.env.MCPGO_PYTHON_BIN||'/usr/bin/python3');
   const args=platform.isWindows()?[path.join(APP,'pty_worker_win.js')]:['-u',path.join(APP,'pty_worker.py')];
+  ledger.active[id]=fingerprint(s.key);
+  try{persistLedger()}catch(e){delete ledger.active[id];throw e}
   const child=spawn(cmd,args,{cwd:os.homedir(),env,stdio:['pipe','pipe','pipe']});
   s.worker=child;
   const decoder=new StringDecoder('utf8');
@@ -60,8 +92,8 @@ function createSession(name) {
     }
   });
   child.stderr.on('data',v=>push('\n[PTY stderr: '+v.toString('utf8').slice(0,2000)+']\n'));
-  child.on('error',e=>{s.status='error';push('\n[Worker error: '+e.message+']\n');});
-  child.on('exit',(code)=>{push(decoder.end());s.status='exited';s.exitCode=code;});
+  child.on('error',e=>{s.status='error';if(!shuttingDown)forgetExited(id);push('\n[Worker error: '+e.message+']\n');});
+  child.on('exit',(code)=>{push(decoder.end());s.status='exited';s.exitCode=code;if(!shuttingDown)forgetExited(id);});
   sessions.set(id,s);
   return {session_id:id,session_key:s.key,name:s.name,status:s.status};
 }
@@ -86,6 +118,7 @@ function close(s){
   const c=s.worker;
   const watchdog=setTimeout(()=>{if(c.exitCode===null&&!c.killed)c.kill('SIGTERM');},2000);
   watchdog.unref();
+  forgetActive(s.id);
   sessions.delete(s.id);
   return {closed:true,session_id:s.id};
 }
@@ -115,6 +148,7 @@ function toolSchemas(){
 async function performTool(name,a){
   if(name==='terminal_create')return createSession(a.name);
   const s=sessions.get(a.session_id);
+  if(!s&&wasLost(a.session_id,a.session_key))throw Error('PTY_LOST_TERMINAL_RESTART: create a new PTY explicitly; never replay uncertain input');
   if(!s||!equal(a.session_key,s.key))throw Error('SESSION_NOT_FOUND_OR_FORBIDDEN');
   if(name==='terminal_send')return send(s,'write',a.text,a.enter);
   if(name==='terminal_read')return read(s,a.since||0);
@@ -150,6 +184,7 @@ async function handleLocal(req,res,url){
     const match=url.pathname.match(/^\/api\/sessions\/([a-f0-9-]{36})(?:\/(output|input|interrupt))?$/);
     if(!match)return json(res,404,{error:'NOT_FOUND'});
     const s=sessions.get(match[1]);
+    if(!s&&(wasLost(match[1],req.headers['x-session-key'])||(isAdmin(req)&&Object.hasOwn(ledger.lost,match[1]))))return json(res,410,{error:'PTY_LOST_TERMINAL_RESTART'});
     if(!s||!hasAccess(req,s))return json(res,404,{error:'SESSION_NOT_FOUND_OR_FORBIDDEN'});
     if(req.method==='GET'&&match[2]==='output')return json(res,200,read(s,url.searchParams.get('since')||0));
     if(req.method==='POST'&&match[2]==='input'){const p=await body(req);return json(res,200,send(s,'write',p.text,p.enter));}
@@ -158,5 +193,6 @@ async function handleLocal(req,res,url){
     return json(res,405,{error:'METHOD_NOT_ALLOWED'});
   }catch(e){return json(res,e.message==='SESSION_LIMIT'?429:400,{error:e.message});}
 }
-function shutdown(){for(const s of sessions.values()){try{s.worker.stdin.write('{"action":"close"}\n');}catch(_){}}}
-module.exports={toolSchemas,performTool,isLocalRoute,handleLocal,shutdown,sessionCount:()=>sessions.size};
+let shuttingDown=false;
+function shutdown(){shuttingDown=true;for(const s of sessions.values()){try{s.worker.stdin.write('{"action":"close"}\n');}catch(_){}}}
+module.exports={toolSchemas,performTool,isLocalRoute,handleLocal,shutdown,initializeLedger,lostCount:()=>Object.keys(ledger.lost).length,sessionCount:()=>Object.keys(ledger.active).length};
