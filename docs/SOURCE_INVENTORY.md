@@ -28,7 +28,7 @@
 | `scripts/dev_sync_playwright_seed.py` | 77 | `0701cceb1d99a9f9` |
 | `scripts/dev_sync_runtime.py` | 124 | `c6b1801f08fa2796` |
 | `scripts/launch-macos.sh` | 14 | `7d72876cae38bdef` |
-| `scripts/setup_macos.py` | 245 | `5a6410772cc8ae1b` |
+| `scripts/setup_macos.py` | 254 | `5c81384cd5f0c16d` |
 | `scripts/upgrade_runtime.py` | 304 | `a72f946228909485` |
 | `dashboard/app.js` | 77 | `9920ff33a42123c6` |
 | `dashboard/connection-health.cjs` | 177 | `236f3b0b1abfbfe7` |
@@ -37,7 +37,7 @@
 | `dashboard/mcp-health.mjs` | 5 | `efa6ca9b11be186d` |
 | `dashboard/mcp-versions.mjs` | 18 | `b57249e67fd7ad71` |
 | `dashboard/polling-evidence.cjs` | 90 | `04386aea54d689fa` |
-| `dashboard/server.mjs` | 400 | `c40c69067866a900` |
+| `dashboard/server.mjs` | 414 | `ab8f3450db7f373a` |
 | `dashboard/style.css` | 1 | `b72439eb34f8ee3e` |
 | `dashboard/terminal-drain.cjs` | 17 | `900655394b102661` |
 | `dashboard/tests/connection-health.test.mjs` | 187 | `ef9c20330a79d2ce` |
@@ -47,12 +47,12 @@
 | `dashboard/tests/polling-403-acceptance.test.mjs` | 104 | `2e884e2fcaa4e3e4` |
 | `dashboard/tests/terminal-drain.test.mjs` | 21 | `6e10f5e4e21c48d8` |
 | `dashboard/tests/terminal-unified-ui.test.mjs` | 28 | `b17fbd8df93c4310` |
-| `dashboard/tests/tunnel-health.test.mjs` | 36 | `000a4fad8a979930` |
-| `dashboard/tests/tunnel-recovery.test.mjs` | 99 | `fb2003438cc2f900` |
-| `dashboard/tunnel-health.cjs` | 51 | `118eb5a783251e56` |
+| `dashboard/tests/tunnel-health.test.mjs` | 47 | `945aca0b61a035fc` |
+| `dashboard/tests/tunnel-recovery.test.mjs` | 214 | `f62113fff0af6566` |
+| `dashboard/tunnel-health.cjs` | 64 | `efaa87dfdeb01ba8` |
 | `dashboard/tunnel-health.mjs` | 2 | `0a5a1e78be103e3e` |
 | `dashboard/tunnel-recovery-legacy.mjs` | 148 | `725f1465f6efd94d` |
-| `dashboard/tunnel-recovery.cjs` | 162 | `5b7dd1c760aa78f8` |
+| `dashboard/tunnel-recovery.cjs` | 177 | `990c6353456aad5c` |
 | `dashboard/tunnel-recovery.mjs` | 2 | `121740825bcc68e3` |
 | `terminal/dashboard.css` | 23 | `ff26af3551f062cf` |
 | `terminal/dashboard.html` | 48 | `625136ba5e9b4b49` |
@@ -192,7 +192,7 @@
 | `tests/test_onboarding_diagnostics.py` | 120 | `ddccf69da772cea9` |
 | `tests/test_onboarding_safety.py` | 103 | `c9cc4283994a09e4` |
 | `tests/test_runtime_upgrade.py` | 187 | `bb7c8c632f14f300` |
-| `tests/test_terminal_tunnel.py` | 90 | `6e5ac3655b2f81b9` |
+| `tests/test_terminal_tunnel.py` | 110 | `449dc9c80d4c46f5` |
 | `tools/generate_source_inventory.py` | 73 | `0edda30cae188f73` |
 | `tools/sync_readme.py` | 23 | `fa026188f89f64b8` |
 | `windows/README.md` | 194 | `fcc58f81019227ed` |
@@ -200,11 +200,11 @@
 | `windows/app/diagnostics.cjs` | 62 | `f2c012db7dac4e6e` |
 | `windows/app/index.html` | 106 | `628217c667007cb8` |
 | `windows/app/local-api.cjs` | 46 | `92cb6a96f192769c` |
-| `windows/app/main.cjs` | 243 | `581e48e969f4eee4` |
+| `windows/app/main.cjs` | 253 | `39efa776c317ec40` |
 | `windows/app/onboarding.cjs` | 131 | `97c45113795493ec` |
 | `windows/app/preload.cjs` | 31 | `e292e58fdcac2f8c` |
 | `windows/app/renderer.js` | 604 | `a1fd07ac281e52f1` |
-| `windows/app/runtime.cjs` | 627 | `54f520f1b5ef6ee7` |
+| `windows/app/runtime.cjs` | 637 | `d143f821a75c78e4` |
 | `windows/app/settings.cjs` | 134 | `42b86a021b7f9d82` |
 | `windows/app/skills.cjs` | 21 | `de7909af66e28156` |
 | `windows/app/style.css` | 160 | `fb839b597d10b459` |
@@ -223,11 +223,11 @@
 | `windows/tests/onboarding-ui.test.cjs` | 77 | `3ef17920e476bfb0` |
 | `windows/tests/package.test.cjs` | 85 | `ba7e3ee1967d7aa8` |
 | `windows/tests/python-runtime.test.cjs` | 48 | `168d2133de62f02c` |
-| `windows/tests/runtime.test.cjs` | 185 | `bc63597b90027f3e` |
+| `windows/tests/runtime.test.cjs` | 225 | `a82b9394a1db5727` |
 | `windows/tests/settings.test.cjs` | 122 | `fd68e57b4b0c2677` |
 | `windows/tests/skills.test.cjs` | 41 | `afb59e0397546192` |
 | `windows/tests/supervisor.test.cjs` | 91 | `23b086a9d6ad48c2` |
-| `windows/tests/ui-parity.test.cjs` | 62 | `97f221e8d2723fef` |
+| `windows/tests/ui-parity.test.cjs` | 63 | `75b30142f884c4be` |
 | `windows/tests/updates.test.cjs` | 36 | `669ce88d7f88ea64` |
 | `windows/verify-build.py` | 127 | `857843d2fcf92668` |
 

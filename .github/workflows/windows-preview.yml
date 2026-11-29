@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -73,9 +75,14 @@ jobs:
         env:
           MCPGO_WINDOWS_RUNTIME_TEST: '1'
         run: node --test windows/tests/native-integration.test.cjs windows/tests/python-runtime.test.cjs
+      - name: Record source SHA
+        shell: pwsh
+        run: git rev-parse HEAD | Set-Content release/windows/source-sha.txt
       - uses: actions/upload-artifact@v4
         with:
           name: McpGo-Windows-unsigned-preview
-          path: release/windows/*.exe
+          path: |
+            release/windows/*.exe
+            release/windows/source-sha.txt
           if-no-files-found: error
           retention-days: 7

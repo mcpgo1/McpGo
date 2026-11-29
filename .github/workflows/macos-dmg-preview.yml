@@ -1,0 +1,43 @@
+name: macOS DMG preview
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, converted_to_draft]
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qa/connection-recovery-integration-20261129'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build and verify test-only DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          python3 scripts/build_release_dmg.py --version 2.1.4
+          mkdir -p preview
+          cp release/dist/*-UNSIGNED-TEST-ONLY.dmg preview/
+          git rev-parse HEAD > preview/source-sha.txt
+          (cd preview && shasum -a 256 *.dmg > SHA256SUMS)
+          hdiutil verify preview/*.dmg
+          mount="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" preview/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          seed="$mount/McpGo.app/Contents/Resources/RuntimeSeed"
+          test -f "$seed/dashboard/polling-evidence.cjs"
+          test -f "$seed/dashboard/tunnel-recovery.cjs"
+          test -f "$seed/playwright/execution-fence.mjs"
+          codesign --verify --deep --strict "$mount/McpGo.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: McpGo-macOS-unsigned-preview
+          path: preview/
+          if-no-files-found: error
+          retention-days: 7
