@@ -18,7 +18,9 @@ ROOT=Path(__file__).resolve().parent
 DEST=ROOT/"vendor"
 NODE="v24.22.2"
 PYTHON="3.12.10"
-TUNNEL="v0.0.20"
+TUNNEL_RELEASE=json.loads((ROOT.parent/"tools/tunnel_client_release.json").read_text())
+TUNNEL=TUNNEL_RELEASE["version"]
+TUNNEL_SHA256=TUNNEL_RELEASE["windows_amd64_sha256"]
 MAX_ARCHIVE=140*1024*1024
 UA={"User-Agent":"McpGo Windows reproducible build"}
 
@@ -88,10 +90,13 @@ def download_tunnel():
     name="tunnel-client-"+TUNNEL+"-windows-amd64.zip"
     manifest=fetch(base+"SHA256SUMS.txt")
     data=fetch(base+name)
-    digest=verify(data,expected_checksum(manifest,name))
+    if expected_checksum(manifest,name)!=TUNNEL_SHA256:raise RuntimeError("Upstream tunnel manifest differs from pinned SHA256")
+    digest=verify(data,TUNNEL_SHA256)
     # Full client includes onboarding/admin functions, unlike runtime-only.
     extract(data,DEST/"tunnel",lambda p:Path(p.name) if p.name.lower() in (
-        "tunnel-client.exe","license","licenses.txt","readme.md") else None)
+        "tunnel-client.exe","license","notice","licenses.txt","readme.md",
+        ("tunnel-client-"+TUNNEL+"-windows-amd64-licenses.txt").lower(),
+        ("tunnel-client-"+TUNNEL+"-windows-amd64.spdx.json").lower()) else None)
     return {"name":name,"sha256":digest}
 
 def main():

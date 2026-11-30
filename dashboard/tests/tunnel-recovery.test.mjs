@@ -203,12 +203,23 @@ test('shadow has no process effects; explicit stop survives configured settings 
  r.configure('terminal',false);r.configure('terminal',true,true);await r.tick();
  assert.equal(r.snapshot().terminal.desired,false);
 });
-test('budget for a permanently exited process remains exhausted across app reload',async()=>{
+test('open breaker persists across reload and permits one fenced half-open trial after cooldown',async()=>{
  const e=controlled('persistent-budget');e.recovery.setDesired('terminal',true);
  e.health.terminal={health:'down',exited:true};e.recovery.start();await e.advance(600000);
  assert.equal(e.calls.length,6);assert.equal(e.recovery.snapshot().terminal.lastProblem,'RETRY_BUDGET_EXHAUSTED');
+ const due=e.recovery.snapshot().terminal.nextRetryAt;
+ assert.ok(due>e.now());
  e.recovery.stop();
- const r=new TunnelRecovery({file:e.file,network:()=> 'online',now:()=>e.now()+3600000,
-  probe:async()=>({health:'down',exited:true}),restart:async()=>assert.fail('exhausted')});
- await r.tick();assert.equal(r.snapshot().terminal.lastProblem,'RETRY_BUDGET_EXHAUSTED');
+ let now=e.now(),calls=0,health={health:'down',exited:true};
+ const r=new TunnelRecovery({file:e.file,network:()=> 'online',now:()=>now,random:()=>0,
+  probe:async()=>health,restart:async()=>{calls++;return true}});
+ await r.tick();assert.equal(calls,0);
+ while(now+30000<due){now+=30000;await r.tick();assert.equal(calls,0)}
+ now=due;await r.tick();assert.equal(calls,1);
+ now+=5000;await r.tick();assert.equal(calls,1);
+ assert.equal(r.snapshot().terminal.lastProblem,'RETRY_BUDGET_EXHAUSTED');
+ health={health:'ready'};await r.tick();await r.tick();
+ assert.equal(r.snapshot().terminal.status,'CONNECTED');
+ assert.equal(r.snapshot().terminal.attempts,0);
+ assert.equal(r.snapshot().terminal.exhaustedKind,null);
 });

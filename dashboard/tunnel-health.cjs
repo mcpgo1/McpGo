@@ -14,7 +14,7 @@ function structuredHealth(d,now,readLegacyLog){
   const valid=v=>Number.isFinite(v)&&v>=started&&v<=root+1000;
   const success=stamp(v.last_success),failure=stamp(v.last_error),next=stamp(v.next_retry);
   const lastPollAt=valid(success)?success:null;
-  const result={source:'official',lastPollAt,...(valid(next)||Number.isFinite(next)&&next>root&&next-root<=86400000?{nextPollAt:next}:{})};
+  const result={source:'official',lastPollAt,pollState:['starting','idle','polling','backoff','backpressured','stopped'].includes(c.state)?c.state:null,...(valid(next)||Number.isFinite(next)&&next>root&&next-root<=86400000?{nextPollAt:next}:{})};
   const currentFailure=Number.isInteger(v.consecutive_failures)&&v.consecutive_failures>0&&valid(failure)&&
     (lastPollAt===null||failure>=lastPollAt);
   if(currentFailure&&(v.http_status===401||v.http_status===403)){
@@ -30,7 +30,14 @@ function structuredHealth(d,now,readLegacyLog){
   }
   if(currentFailure&&v.http_status===429)
     return {...result,health:'throttled',reason:'RATE_LIMITED',retryAfterMs:Number.isFinite(next)?Math.max(0,next-now):30000};
-  if(currentFailure)return {...result,health:'starting',reason:'POLL_RETRYING'};
+  if(currentFailure)return {...result,health:'starting',reason:
+    v.failure_category==='network_error'?'POLL_NETWORK_ERROR':
+    v.failure_category==='timeout'?'POLL_TIMEOUT':
+    Number.isInteger(v.http_status)&&v.http_status>=500&&v.http_status<=599?'POLL_PROVIDER_ERROR':'POLL_RETRYING'};
+  // Upstream queue backpressure and stopped pollers are distinct from network loss.
+  // Keep the last observed success, but never promote stale or paused evidence to ready.
+  if(c.state==='backpressured')return {...result,health:'starting',reason:'POLL_BACKPRESSURE'};
+  if(c.state==='stopped')return {...result,health:'starting',reason:'POLL_STOPPED'};
   if(c.status==='ok'&&lastPollAt!==null&&now-lastPollAt<=Math.max(120000,
      Number.isFinite(v.deadline_seconds)?Math.min(300000,v.deadline_seconds*2000):0))
     return {...result,health:d.ready===true?'ready':'starting',...(d.ready===true?{}:{reason:'READYZ_NOT_READY'})};

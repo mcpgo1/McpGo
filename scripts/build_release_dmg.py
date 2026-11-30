@@ -39,8 +39,11 @@ PY_TAG = "20261026"
 PY_FILENAME = "cpython-3.12.16+20261026-aarch64-apple-darwin-install_only_stripped.tar.gz"
 PY_API = "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/" + PY_TAG
 
-TUNNEL_URL = "https://persistent.oaistatic.com/tunnel-client/v0.0.17/tunnel-client-v0.0.17-darwin-arm64.zip"
-TUNNEL_SHA = "df03ad0ba9c95c22951bab6833df289469f15b9a3fa0397d95e3d568d1ff6c1f"
+TUNNEL_RELEASE = json.loads((PROJECT / "tools/tunnel_client_release.json").read_text())
+TUNNEL_VERSION = TUNNEL_RELEASE["version"]
+TUNNEL_BASENAME = f"tunnel-client-{TUNNEL_VERSION}-darwin-arm64.zip"
+TUNNEL_URL = f"https://persistent.oaistatic.com/tunnel-client/{TUNNEL_VERSION}/{TUNNEL_BASENAME}"
+TUNNEL_SHA = TUNNEL_RELEASE["macos_arm64_sha256"]
 
 NATIVE = [
     "main.swift", "Messaging.swift", "TunnelSettings.swift", "TunnelHelp.swift",
@@ -136,7 +139,7 @@ def official_archives() -> tuple[Path, Path, Path]:
     python = CACHE / PY_FILENAME
     download(py_asset["browser_download_url"], python, checksum.split(":", 1)[1])
 
-    tunnel = CACHE / "tunnel-client-v0.0.17-darwin-arm64.zip"
+    tunnel = CACHE / TUNNEL_BASENAME
     download(TUNNEL_URL, tunnel, TUNNEL_SHA)
     return node, python, tunnel
 
@@ -218,8 +221,8 @@ def unpack_binaries(node: Path, python: Path, tunnel: Path, dest: Path) -> None:
             path.write_bytes(archive.read(files[name]))
             path.chmod(0o755)
         for item in ("cloudflared-manifest.json", "LICENSE", "NOTICE",
-                     "tunnel-client-v0.0.17-darwin-arm64-licenses.txt",
-                     "tunnel-client-v0.0.17-darwin-arm64.spdx.json"):
+                     f"tunnel-client-{TUNNEL_VERSION}-darwin-arm64-licenses.txt",
+                     f"tunnel-client-{TUNNEL_VERSION}-darwin-arm64.spdx.json"):
             if item in files:
                 (vendor / "tunnel" / item).write_bytes(archive.read(files[item]))
 

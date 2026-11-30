@@ -150,19 +150,29 @@ class TunnelRecovery {
     }
     if(p.health!=='down'&&!exited&&!manual)return;
     const kind=exited?'exit':String(p.reason||'TUNNEL_UNHEALTHY').slice(0,64);
-    if(s.exhaustedKind===kind||(!s.exhaustedKind&&s.lastProblem==='RETRY_BUDGET_EXHAUSTED')){
-      s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';return;
+    // Azure Circuit Breaker pattern: Open -> one Half-Open trial after a
+    // cooldown; never replay a command, only allow the existing fenced
+    // local-process replacement. Keep the open marker across app reloads.
+    const halfOpen=Boolean(s.exhaustedKind||s.lastProblem==='RETRY_BUDGET_EXHAUSTED');
+    if(halfOpen){
+      s.exhaustedKind??=kind;
+      // Migrate records from the old permanently-open breaker. The last
+      // attempt (if available) establishes the earliest safe trial time.
+      s.nextRetryAt=Math.max(Number.isFinite(s.nextRetryAt)?s.nextRetryAt:0,
+        s.attempts.length?Math.max(...s.attempts)+WINDOW:0);
+      if(!s.nextRetryAt)s.nextRetryAt=now+WINDOW;
+      if(now<s.nextRetryAt){s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';return;}
     }
     s.notReadySince=null;s.failures=exited||manual?FAILURES_REQUIRED:s.failures+1;
     s.status='DEGRADED';s.lastProblem=exited?'TUNNEL_PROCESS_STOPPED':String(p.reason||'TUNNEL_UNHEALTHY').slice(0,64);
     if(s.failures<FAILURES_REQUIRED||!allowed())return;
     if(s.nextRetryAt!==null&&now<s.nextRetryAt){s.status='RECOVERING';return}
     s.attempts=s.attempts.filter(x=>now-x<WINDOW);
-    if(s.attempts.length>=BACKOFF.length){s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';s.exhaustedKind=kind;return}
+    if(!halfOpen&&s.attempts.length>=BACKOFF.length){s.status='NEEDS_ATTENTION';s.lastProblem='RETRY_BUDGET_EXHAUSTED';s.exhaustedKind=kind;s.nextRetryAt=now+WINDOW;return}
     if(this.mode==='shadow'){s.status='RECOVERING';s.lastProblem='SHADOW_WOULD_RESTART';return}
     // Reserve and persist BEFORE the effect. A crash cannot reset the budget.
     const previous=[...s.attempts],previousNext=s.nextRetryAt;
-    s.attempts.push(now);s.nextRetryAt=now+Math.round(BACKOFF[s.attempts.length-1]*(1+0.2*this.random()));
+    s.attempts.push(now);s.nextRetryAt=now+Math.round((halfOpen?WINDOW:BACKOFF[s.attempts.length-1])*(1+0.2*this.random()));
     this.save();
     if(!allowed())return;
     try{

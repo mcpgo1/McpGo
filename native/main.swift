@@ -136,6 +136,9 @@ struct ConnectionChannel: Decodable {
     let lastBrowserAt: Double?
     let lastCallAt: Double?
     let nextPollAt: Double?
+    let lastTunnelPollAt: Double?
+    let pollState: String?
+    let tunnelReason: String?
     func fresh(_ now: Date = Date()) -> Bool {
         guard let checkedAt else { return false }
         let age = now.timeIntervalSince1970 - checkedAt / 1000
@@ -169,6 +172,8 @@ struct ConnectionPresentation {
     let reason: String
     let lastSuccessAt: Double?
     let nextRetryAt: Double?
+    let lastTunnelPollAt: Double?
+    let retryInProgress: Bool
     let canRecover: Bool
     static let reasons = [
         "SERVICE_STOPPED": "Служба остановлена",
@@ -181,6 +186,11 @@ struct ConnectionPresentation {
         "TUNNEL_AUTH": "Требуется авторизация туннеля",
         "TUNNEL_AUTH_REQUIRED": "Требуется авторизация туннеля",
         "TUNNEL_REGION_RESTRICTED": "Провайдер ограничил подключение по региону",
+        "POLL_NETWORK_ERROR": "Сетевая ошибка при связи с OpenAI",
+        "POLL_TIMEOUT": "OpenAI не ответил вовремя",
+        "POLL_PROVIDER_ERROR": "Временная ошибка сервера OpenAI",
+        "POLL_BACKPRESSURE": "Polling приостановлен: очередь занята",
+        "POLL_STOPPED": "Polling остановлен",
         "POLL_RETRYING": "Провайдер повторяет подключение",
         "POLL_NOT_CONFIRMED": "Нет свежего успешного polling",
         "POLL_EVIDENCE_UNAVAILABLE": "Нет данных о polling",
@@ -203,7 +213,7 @@ struct ConnectionPresentation {
         "unconfigured": "Не настроено",
         "stale": "Данные устарели",
         "auth": "Авторизация",
-        "degraded": "Не подтверждён",
+        "degraded": "Нарушена связь",
         "unknown": "Не подтверждён",
         "recovering": "Восстановление",
     ]
@@ -224,18 +234,25 @@ struct ConnectionPresentation {
             state = "recovering"; reason = reason ?? "RECOVERING"
         }
         if labels[state] == nil { state = "unknown" }
-        let extraReason = !["stale", "stopped", "unconfigured"].contains(state) && c?.browserReason != reason ? c?.browserReason : nil
+        let visible = !["stale", "stopped", "unconfigured"].contains(state) && fresh
+        var extraReasons: [String] = []
+        if visible {
+            for code in [c?.tunnelReason, c?.browserReason].compactMap({ $0 }) where code != reason && reasons[code] != nil && !extraReasons.contains(code) {
+                extraReasons.append(code)
+            }
+        }
         let next = !["stale", "stopped", "unconfigured"].contains(state) ? (c?.nextPollAt.flatMap { $0 >= now ? $0 : nil } ?? (rec?.desired == true ? rec?.nextRetryAt : nil)) : nil
         return Self(state: state, label: labels[state] ?? "Не подтверждён",
-                    reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальный MCP и связь с OpenAI подтверждены" : "Соединение не подтверждено")) + (extraReason.map { " · " + (reasons[$0] ?? $0) } ?? ""),
+                    reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальный MCP и связь с OpenAI подтверждены" : "Соединение не подтверждено")) + extraReasons.compactMap { reasons[$0] }.map { " · " + $0 }.joined(),
                     lastSuccessAt: c?.lastSuccessAt, nextRetryAt: next,
+                    lastTunnelPollAt: visible ? c?.lastTunnelPollAt : nil, retryInProgress: visible && c?.pollState == "polling",
                     canRecover: fresh && !panelExpired && configured == true && (rec?.desired != false || rec?.intentSource == "new") && c?.mcp == true && c?.tunnel != "auth" && c?.tunnel != "throttled" && c?.queue?.blocked != true && c?.queue?.quarantined != true)
     }
     var detail: String {
         func time(_ stamp: Double?) -> String {
             stamp.map { Date(timeIntervalSince1970: $0 / 1000).formatted() } ?? "—"
         }
-        return reason + " · Последняя успешная проверка: " + time(lastSuccessAt) + " · Следующая попытка: " + time(nextRetryAt)
+        return reason + " · Последняя успешная проверка: " + time(lastSuccessAt) + (lastTunnelPollAt.map { " · Последний успешный polling: " + time($0) } ?? "") + " · Следующая попытка: " + (nextRetryAt == nil && retryInProgress ? "Запрос уже выполняется" : time(nextRetryAt))
     }
 }
 // END Connection presentation

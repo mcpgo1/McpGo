@@ -29,6 +29,7 @@ const cases=[
  {name:'browser evidence expiry',c:{...good,browser:'ready',lastBrowserAt:now-300001},configured:true,expected:'unknown',recover:true},
  {name:'queue quarantine visible even when tunnel is down',c:{...bad,browser:'failed',browserReason:'BROWSER_QUEUE_QUARANTINED',queue:{quarantined:true}},rec:recovery,configured:true,expected:'recovering',recover:false},
  {name:'provider region denial',c:{...bad,state:'auth',reason:'TUNNEL_REGION_RESTRICTED',tunnel:'auth'},rec:recovery,configured:true,expected:'auth',recover:false},
+ {name:'simultaneous local and provider failure',c:{...bad,mcp:false,reason:'LOCAL_MCP_UNAVAILABLE',tunnelReason:'POLL_NETWORK_ERROR',pollState:'polling',lastTunnelPollAt:checked-5000},configured:true,expected:'degraded',recover:false},
  {name:'future clock evidence invalid',c:{...good,checkedAt:now+1},configured:true,expected:'stale',recover:false},
 ].map(c=>({now,receivedAt:checked,...c}));
 const project=(api,x)=>api.project(x.c,x.rec,x.configured,x.now,x.receivedAt);
@@ -42,6 +43,9 @@ test('web and Electron load identical presentation and match expected states/act
   assert.match(web.detail(view,at=>String(at)),/Последняя успешная проверка: .*Следующая попытка:/);
  }
  assert.match(project(web,cases[14]).reason,/карантине/);
+ const simultaneous=project(web,cases.find(x=>x.name==='simultaneous local and provider failure'));
+ assert.match(simultaneous.reason,/Локальный MCP.*Сетевая ошибка/);
+ assert.match(web.detail(simultaneous,String),/Последний успешный polling: .*Запрос уже выполняется/);
 });
 test('SwiftUI projection matches exact JS state, text, timestamps, and action for all scenarios',{skip:process.platform!=='darwin'},()=>{
  const source=fs.readFileSync(new URL('../../native/main.swift',import.meta.url),'utf8');
@@ -61,7 +65,7 @@ struct Scenario: Decodable {
 let scenarios = try JSONDecoder().decode([Scenario].self, from: FileHandle.standardInput.readDataToEndOfFile())
 let views = scenarios.map { x -> [String:Any] in
  let v = ConnectionPresentation.project(x.c,x.rec,x.configured,now:x.now,receivedAt:x.receivedAt)
- return ["state":v.state,"label":v.label,"reason":v.reason,"lastSuccessAt":v.lastSuccessAt as Any? ?? NSNull(),"nextRetryAt":v.nextRetryAt as Any? ?? NSNull(),"canRecover":v.canRecover]
+ return ["state":v.state,"label":v.label,"reason":v.reason,"lastSuccessAt":v.lastSuccessAt as Any? ?? NSNull(),"nextRetryAt":v.nextRetryAt as Any? ?? NSNull(),"canRecover":v.canRecover,"lastTunnelPollAt":v.lastTunnelPollAt as Any? ?? NSNull(),"retryInProgress":v.retryInProgress]
 }
 FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:views))
 `);

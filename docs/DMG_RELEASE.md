@@ -9,7 +9,7 @@ DMG собирается из отслеживаемых исходников `n
 ## Что включено
 
 - Нативная SwiftUI `McpGo.app` (Apple Silicon, macOS 14+).
-- Встроенный установочный runtime в `Contents/Resources/RuntimeSeed`: Node.js 20.20.2 (официальный архив Node.js), Python 3.12.16 (python-build-standalone), tunnel-client v0.0.17 (официальный архив OpenAI) и `@playwright/mcp` (зависимости из lockfile).
+- Встроенный установочный runtime в `Contents/Resources/RuntimeSeed`: Node.js 20.20.2 (официальный архив Node.js), Python 3.12.16 (python-build-standalone), tunnel-client v0.0.21 (официальный архив OpenAI) и `@playwright/mcp` (зависимости из lockfile).
 - Выбранные по белому списку исходные runtime-файлы, служебные plist и четыре навыка.
 - Лицензии Node.js, tunnel-client и его компонентов.
 

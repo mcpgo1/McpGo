@@ -20,7 +20,7 @@ DIRECTORIES = {
     "launchers": {".mjs", ".sh"},
     "launchagents": {".plist"},
     "tests": {".py"},
-    "tools": {".py"},
+    "tools": {".py", ".json"},
     "windows": {".cjs", ".js", ".html", ".css", ".json", ".md", ".py"},
 }
 EXCLUDE_PATH_PARTS = {

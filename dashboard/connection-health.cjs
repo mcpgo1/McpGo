@@ -133,9 +133,9 @@ function snapshotHealth(channel,running,data,now=Date.now(),failedAt=null){
     lastCallAt:d.telemetry?.lastSuccessfulCallAt,
     browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now);
   if(result.state==='auth'&&['TUNNEL_REGION_RESTRICTED','TUNNEL_AUTH_REQUIRED'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;
-  if(result.reason==='TUNNEL_STARTING'&&['POLL_RETRYING','POLL_NOT_CONFIRMED','POLL_EVIDENCE_UNAVAILABLE'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;
+  if(result.reason==='TUNNEL_STARTING'&&['POLL_RETRYING','POLL_NOT_CONFIRMED','POLL_EVIDENCE_UNAVAILABLE','POLL_NETWORK_ERROR','POLL_TIMEOUT','POLL_PROVIDER_ERROR','POLL_BACKPRESSURE','POLL_STOPPED'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;
   return {...result,generation:d.generation??null,expiresAt:d.expiresAt??null,lastSuccessAt:d.lastSuccessAt??null,
-    lastTunnelPollAt:d.tunnelProbe?.lastPollAt??null,tunnelReason:d.tunnelProbe?.reason??null,tunnelSource:d.tunnelProbe?.source??null,nextPollAt:d.tunnelProbe?.nextPollAt??null};
+    lastTunnelPollAt:d.tunnelProbe?.lastPollAt??null,tunnelReason:d.tunnelProbe?.reason??null,tunnelSource:d.tunnelProbe?.source??null,nextPollAt:d.tunnelProbe?.nextPollAt??null,pollState:d.tunnelProbe?.pollState??null};
 }
 async function readTelemetry(url,fetchImpl=fetch){
   return boundedProbe(async()=>{

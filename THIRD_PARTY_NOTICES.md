@@ -52,7 +52,7 @@ preparation script never reads local credentials.
 |---|---|---|
 | Node.js | v24.22.2 x64 | https://nodejs.org ; Node.js license included in vendor/node/LICENSE |
 | Python embeddable distribution | 3.12.10 x64 | https://python.org ; LICENSE.txt included with runtime |
-| OpenAI Secure MCP Tunnel client | v0.0.20 x64 (full client) | https://github.com/openai/tunnel-client ; bundled upstream LICENSE |
+| OpenAI Secure MCP Tunnel client | v0.0.21 x64 (full client) | https://github.com/openai/tunnel-client ; bundled upstream LICENSE |
 | Electron | 45.3.0 | https://electronjs.org ; MIT and Chromium NOTICE files in assembled app |
 | @lydell/node-pty | 1.2.0-beta.15 | https://github.com/lydell/node-pty ; MIT, bundled LICENSE |
 | Playwright MCP | 0.0.86 | Apache-2.0, pinned in playwright/package-lock.json |

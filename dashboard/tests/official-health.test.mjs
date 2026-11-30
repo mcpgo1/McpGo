@@ -62,3 +62,21 @@ test('separate operation locks are used by both recovery and dashboard controls'
  const web=fs.readFileSync(new URL('../app.js',import.meta.url),'utf8');
  assert.match(web,/busyChannels\.includes\(group\)/);
 });
+
+test('upstream control-plane classifications distinguish failure, pause and stopped poller',()=>{
+ const failure={status:'degraded',state:'backoff',error:now-1000,failures:2};
+ for(const [category,http,reason] of [
+  ['network_error',null,'POLL_NETWORK_ERROR'],['timeout',null,'POLL_TIMEOUT'],
+  ['http_error',503,'POLL_PROVIDER_ERROR'],['request_error',null,'POLL_RETRYING']
+ ]){
+  const d=fixture({...failure,http});
+  d.components['control-plane'].details.failure_category=category;
+  const r=core.structuredHealth(d,now);
+  assert.equal(r.health,'starting');assert.equal(r.reason,reason);
+  assert.equal(r.lastPollAt,now-20000);assert.equal(r.nextPollAt,now+10000);
+ }
+ for(const [state,reason] of [['backpressured','POLL_BACKPRESSURE'],['stopped','POLL_STOPPED']]){
+  const r=core.structuredHealth(fixture({state}),now);
+  assert.equal(r.health,'starting');assert.equal(r.reason,reason);
+ }
+});
