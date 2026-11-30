@@ -17,19 +17,20 @@ test('web manual controls remain usable for stale and unknown health, including 
  for(const g of Object.values(groups))assert.deepEqual(g.map(b=>b.disabled),[true,true,true,true]);
  vm.runInContext('receivedAt=Date.now()-31000;render(data)',context);
  for(const g of Object.values(groups))assert.deepEqual(g.map(b=>b.disabled),[false,false,false,true]);
- vm.runInContext('working=true;render(data)',context);
- for(const g of Object.values(groups))assert.deepEqual(g.map(b=>b.disabled),[true,true,true,true]);
- vm.runInContext('working=false;data.busy=false;render(data,true)',context);
+ vm.runInContext("working.add('terminal');render(data)",context);
+ assert.deepEqual(groups.terminal.map(b=>b.disabled),[true,true,true,true]);
+ assert.deepEqual(groups.playwright.map(b=>b.disabled),[false,false,false,true]);
+ vm.runInContext('working.clear();data.busy=false;render(data,true)',context);
  for(const g of Object.values(groups))assert.deepEqual(g.map(b=>b.disabled),[false,false,false,true]);
 });
 test('native service actions are independent of health and refresh installation identity before POST',()=>{
  const s=fs.readFileSync(new URL('../../native/main.swift',import.meta.url),'utf8');
  for(const title of ['Запустить','Стоп','Рестарт']){
   const line=s.split('\n').find(l=>l.includes('ActionButton(title: "'+title+'"'));
-  assert.match(line,/disabled: model\.busy \|\| model\.state == nil\)/);
+  assert.match(line,/disabled: model\.isBusy\(group\)\)/);
  }
  const method=s.slice(s.indexOf('func perform('),s.indexOf('func openFolder('));
- assert.ok(method.indexOf('defer {busy=false}')<method.indexOf('await refresh()'));
+ assert.ok(method.indexOf('defer {activeGroups.remove(actionSlot)}')<method.indexOf('await refresh()'));
  assert.ok(method.indexOf('await refresh()')<method.indexOf('guard state?.installationRoot == root'));
  assert.ok(method.indexOf('guard state?.installationRoot == root')<method.indexOf('req.httpMethod="POST"'));
 });

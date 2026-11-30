@@ -5,6 +5,7 @@ const {Runtime,assertTunnelId,runtimePaths,terminalEndpoint}=require('./runtime.
 const {checkTunnelDoctor}=require('./wizard-doctor.cjs');
 const {readSkill,textForChat}=require('./skills.cjs');
 const {localRequest}=require('./local-api.cjs');
+const {syncBackgroundStartup}=require('./background-startup.cjs');
 const {onboarding}=require('./onboarding.cjs');
 const {record,register}=require('./diagnostics.cjs');
 function diag(name,details={}){record(app.getPath('userData'),name,details)}
@@ -29,13 +30,38 @@ const {checkUpdates,safeReleaseUrl}=require('./updates.cjs');
 const {version:appVersion}=require('../package.json');
 if(process.platform!=='win32')throw Error('Windows only');
 app.setAppUserModelId('ru.mcpgo.desktop');
+// NSIS uses this narrow maintenance entrypoint only for its own executable.
+// Do not start a second runtime, read credentials or contact a tunnel.
+if(process.argv.includes('--unregister-background')){
+ app.whenReady().then(async()=>{
+  if(!app.isPackaged)throw Error('PACKAGED_ONLY');
+  await syncBackgroundStartup({executable:process.execPath,enabled:false});
+  app.setLoginItemSettings({openAtLogin:false});app.exit(0);
+ }).catch(()=>app.exit(1));
+ return;
+}
 if(!app.requestSingleInstanceLock()){app.quit();process.exit(0)}
 let window,tray,runtime,quitting=false;
+let backgroundStartup='unconfirmed';
 const settings=new SettingsStore({userData:()=>app.getPath('userData'),safeStorage});
-function publicStatus(){return {...settings.public(),status:runtime?.state()||{},readiness:runtime?.readinessState()||{}}}
+function publicStatus(){return {...settings.public(),backgroundStartup,status:runtime?.state()||{},readiness:runtime?.readinessState()||{}}}
 function publish(){
- if(window&&!window.isDestroyed())window.webContents.send('mcpgo:status',publicStatus());
+ if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())try{window.webContents.send('mcpgo:status',publicStatus())}catch{ /* renderer may have just exited */ }
  if(tray)tray.setToolTip('McpGo — '+(runtime?.state()?.terminal==='running'?'работает':'подключение'));
+}
+async function updateBackgroundStartup(enabled){
+ // Do not register a dev executable or run the scheduler in parallel with
+ // a legacy Electron login item. On an uncertain result preserve the old
+ // registration and expose the failure instead of starting a second agent.
+ if(!app.isPackaged){backgroundStartup='dev';return;}
+ try{
+  backgroundStartup=await syncBackgroundStartup({executable:process.execPath,enabled});
+  app.setLoginItemSettings({openAtLogin:false});
+ }catch(e){
+  backgroundStartup='unconfirmed';
+  diag('windows.background.startup.unconfirmed',{code:e.message});
+  if(!enabled)app.setLoginItemSettings({openAtLogin:false});
+ }
 }
 function iconPath(){
  const built=path.join(process.resourcesPath,'mcpgo-runtime','native','McpGoMark.png');
@@ -50,6 +76,13 @@ function openWindow(){
  contextIsolation:true,sandbox:true,webSecurity:true}});
  window.loadFile(path.join(__dirname,'index.html'));
  window.once('ready-to-show',()=>window.show());
+ // Electron's renderer is replaceable; its crash must not stop the owner.
+ const current=window;
+ current.webContents.on('render-process-gone',(_event,details)=>{
+  diag('windows.ui.renderer.gone',{reason:details.reason});
+  if(window===current&&!current.isDestroyed()){window=null;current.destroy();}
+ });
+ current.on('closed',()=>{if(window===current)window=null});
  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
  window.webContents.on('will-navigate',event=>event.preventDefault());
  window.on('close',event=>{if(!quitting){event.preventDefault();window.hide()}});
@@ -98,7 +131,7 @@ ipcMain.handle('mcpgo:save',(_event,value)=>{
   }catch(e){diag('windows.extension.trial.failed',{code:e.message});throw e}
  }
  const v=await settings.save(value);
- app.setLoginItemSettings({openAtLogin:v.autoStart});
+ await updateBackgroundStartup(v.autoStart);
  const restartNeeded=!runtime.running||runtimeConfigChanged(before,settings.load());
  runtime.browser=v.browser;
  if(restartNeeded){
@@ -223,7 +256,7 @@ ipcMain.handle('mcpgo:browser-update',(_event,browser)=>{
  if(!Object.hasOwn(urls,browser))throw Error('INVALID_BROWSER');
  return shell.openExternal(urls[browser]);
 });
-app.on('second-instance',openWindow);
+app.on('second-instance',(_event,argv)=>{if(!argv.includes('--background'))openWindow()});
 app.on('window-all-closed',()=>{}); // Closing the window keeps the tray agent alive.
 app.on('before-quit',()=>{diag('windows.app.beforeQuit');quitting=true;runtime?.stop()});
 app.whenReady().then(async()=>{
@@ -236,7 +269,7 @@ app.whenReady().then(async()=>{
  credentials:target=>target==='playwrightExtension'?settings.extensionToken():
   settings.credential(target==='browser'?'browserTunnel':'terminal'),onChange:publish});
  powerMonitor.on('resume',()=>runtime.wakeRecovery());
- openWindow();
+ if(!process.argv.includes('--background')||!settings.public().terminal.configured)openWindow();
  tray=new Tray(nativeImage.createFromPath(iconPath()).resize({width:16,height:16}));
  tray.setContextMenu(Menu.buildFromTemplate([
  {label:'Открыть McpGo',click:openWindow},
@@ -249,5 +282,6 @@ app.whenReady().then(async()=>{
  {type:'separator'},{label:'Выход',click:()=>{quitting=true;app.quit()}}
  ]));
  tray.on('double-click',openWindow);
- diag('windows.runtime.start.requested');await runtime.start();publish();diag('windows.runtime.start.complete',{state:runtime.state()});
-}).catch(e=>{diag('windows.app.startup.failure',{errorType:e?.name,error:e?.message,stack:e?.stack});console.error('Startup error:',e.message);app.quit()});
+ diag('windows.runtime.start.requested');await runtime.start();publish();
+ await updateBackgroundStartup(settings.public().autoStart);publish();diag('windows.runtime.start.complete',{state:runtime.state()});
+}).catch(e=>{diag('windows.app.startup.failure',{errorType:e?.name,error:e?.message,stack:e?.stack});console.error('Startup error:',e.message);runtime?.stop();app.exit(1)});

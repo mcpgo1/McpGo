@@ -12,7 +12,7 @@ test('dashboard exposes exactly the unified terminal and its tunnel',()=>{
  assert.match(page,/terminal-oneshot/);
 });
 test('terminal restart waits for launchd unload and the port to close',()=>{
- assert.match(server,/groups\[group\]\.every\(label=>!job\(label\)\.loaded\)/);
+ assert.match(server,/groups\[group\]\.every\(label=>job\(label\)\.loaded===false\)/);
  assert.match(server,/group==='terminal' && !await waitFor\(async\(\)=>!\(await alive\(12848\)\)/);
  assert.match(server,/job\(groups\.terminal\[0\]\)\.running && await alive\(12848\)/);
 });

@@ -60,15 +60,14 @@ def render(template: Path, node: str) -> dict:
     # LaunchAgent to allow safe, idempotent re-install without guessing.
     env = data.setdefault("EnvironmentVariables", {})
     env["MCPGO_INSTALL_ROOT"] = str(ROOT)
-    recovery_mode = os.environ.get("MCPGO_RECOVERY_MODE", "legacy")
-    if recovery_mode in ("shadow", "active"):
-        if template.stem == "com.mcphub.dashboard":
-            env["MCPGO_RECOVERY_MODE"] = recovery_mode
-        if recovery_mode == "active" and template.stem in (
-                "com.chatterminalhub.tunnel", "com.mcphub.playwright.tunnel"):
-            data["KeepAlive"] = False
-            data["RunAtLoad"] = False
-            env["MCPGO_RECOVERY_MODE"] = "active"
+    # The background controller is the only tunnel recovery owner.
+    # Existing loaded agents are left untouched by install().
+    if template.stem == "com.mcphub.dashboard":
+        env["MCPGO_RECOVERY_MODE"] = "active"
+    if template.stem in ("com.chatterminalhub.tunnel", "com.mcphub.playwright.tunnel"):
+        data["KeepAlive"] = False
+        data["RunAtLoad"] = False
+        env["MCPGO_RECOVERY_MODE"] = "active"
     packaged_bins = [str(ROOT / "vendor" / item / "bin")
                      for item in ("node", "python", "tunnel")]
     env["PATH"] = ":".join(packaged_bins + [

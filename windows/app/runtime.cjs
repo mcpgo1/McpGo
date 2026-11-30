@@ -13,6 +13,7 @@ const shared=name=>require(fs.existsSync(path.resolve(__dirname,'../../dashboard
 const {TunnelRecovery,recoveryMode}=shared('tunnel-recovery.cjs');
 const {checkHealthFile}=shared('tunnel-health.cjs');
 const {parsePollDenial}=shared('polling-evidence.cjs');
+const {confirmTunnelAbsent}=require('./tunnel-owner.cjs');
 const tunnelNames={terminal:'terminalTunnel',playwright:'browserTunnel'};
 const channelFor=name=>Object.keys(tunnelNames).find(t=>tunnelNames[t]===name);
 const ENDPOINTS=Object.freeze({terminal:12848,browser:8931,autosendBrowser:8932,proxy:8940,autosend:8972,messaging:8971});
@@ -143,13 +144,12 @@ class Runtime {
     this.snapshots=new connectionHealth.HealthSnapshots(channel=>this.channelKey(channel),channel=>this.collectChannel(channel));
     this.browserVerificationFailure=null;
     this.healthHistory=new connectionHealth.HealthHistory(path.join(userData,'connection-health-history.json'));
-    this.recoveryBudget={};
     this.recoveryMode=recoveryMode();
     this.replacing=new Set();
-    const file=path.join(userData,'tunnel-recovery-state.json'+(this.recoveryMode==='shadow'?'.shadow':''));
+    const file=path.join(userData,'tunnel-recovery-state.json');
     this.changedTunnelConfig=new Set();
-    this.tunnelRecovery=this.recoveryMode==='legacy'?null:new TunnelRecovery({
-      file,mode:this.recoveryMode,owner:()=>this.running,
+    this.tunnelRecovery=new TunnelRecovery({
+      file,owner:()=>this.running,
       probe:channel=>this.probeRecovery(channel),
       restart:(channel,p,allowed)=>this.replaceTunnel(channel,p,allowed),
       observe:(channel,state)=>diag(this.userData,'windows.runtime.recovery',{channel,status:state.status,reason:state.lastProblem,attempt:state.attempts})
@@ -158,6 +158,7 @@ class Runtime {
   async probeRecovery(channel){
     const name=tunnelNames[channel],record=this.entries.get(name),pid=record?.child?.pid??null;
     if(record?.state==='unconfigured')return {health:'unmonitored',reason:'TUNNEL_UNCONFIGURED'};
+    if(record?.state==='error: TUNNEL_OWNER_ALREADY_RUNNING'||record?.state==='error: TUNNEL_OWNER_UNKNOWN')return {health:'unmonitored',reason:record.state.slice(7)};
     const credential=await this.credentials(channel==='terminal'?'terminal':'browser');
     if(!credential?.id||!credential?.key)return {health:'unmonitored',reason:'TUNNEL_UNCONFIGURED'};
     const snapshotChannel=channel==='terminal'?'terminal':'browser',key=this.channelKey(snapshotChannel);
@@ -198,7 +199,7 @@ class Runtime {
   }
   wakeRecovery(){this.tunnelRecovery?.wake()}
   async setTunnelDesired(channel,desired){
-    if(this.recoveryMode!=='active'||!Object.hasOwn(tunnelNames,channel))throw Error('RECOVERY_NOT_ACTIVE');
+    if(!Object.hasOwn(tunnelNames,channel))throw Error('RECOVERY_NOT_ACTIVE');
     this.tunnelRecovery.setDesired(channel,desired);
     if(!desired){
       const name=tunnelNames[channel],record=this.entries.get(name);
@@ -238,7 +239,7 @@ class Runtime {
     const tunnelRecord=this.entries.get(names.at(-1));
     const [mcp,tunnelProbe,telemetry,backend,proxy]=await Promise.all([
       this.active(names[0])&&(terminal||this.active(names[1]))&&url?mcpReady(url,terminal?['terminal_exec']:['browser_tabs','browser_snapshot']):false,
-      this.active(names.at(-1))?connectionHealth.boundedProbe(()=>checkHealthFile(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url'),{polling:()=>this.entries.get(names.at(-1))===tunnelRecord?{denial:tunnelRecord.pollDenial??null}:null}),10000,{health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE'}):{health:'down',exited:true},
+      this.active(names.at(-1))?connectionHealth.boundedProbe(()=>checkHealthFile(path.join(this.paths.tunnels,terminal?'terminal-health.url':'browser-health.url'),{polling:()=>this.entries.get(names.at(-1))===tunnelRecord?{denial:tunnelRecord.pollDenial??null}:null}),10000,{health:'starting',reason:'POLL_EVIDENCE_UNAVAILABLE'}):tunnelRecord?.state?.startsWith('error: TUNNEL_OWNER_')?{health:'unmonitored',reason:tunnelRecord.state.slice(7)}:{health:'down',exited:true},
       this.active(terminal?'terminal':'proxy')?connectionHealth.readTelemetry(terminal?'http://127.0.0.1:12848/health':'http://127.0.0.1:8940/healthz'):null,
       terminal?null:this.active('browser')&&this.portProbe(ENDPOINTS.browser,450),
       terminal?null:this.active('proxy')&&this.portProbe(ENDPOINTS.proxy,450)
@@ -256,7 +257,7 @@ class Runtime {
     return {...this.readiness,terminalMcp:h.terminal.mcp,terminalTunnel:h.terminal.tunnel==='ready',
       browserMcp:h.browser.mcp,browserTunnel:h.browser.tunnel==='ready',
       chrome:h.browser.browser==='ready'?true:h.browser.browser==='failed'?false:null,
-      connectionHealth:h,terminalActivity:activity?{active_requests:activity.active_requests,interactive_sessions:activity.interactive_sessions,jobs:activity.jobs,lost_interactive_sessions:activity.lost_interactive_sessions}:null,history:this.healthHistory.snapshot(),recovery:this.recoveryMode==='active'?this.tunnelRecovery.snapshot():null};
+      connectionHealth:h,terminalActivity:activity?{active_requests:activity.active_requests,interactive_sessions:activity.interactive_sessions,jobs:activity.jobs,lost_interactive_sessions:activity.lost_interactive_sessions}:null,history:this.healthHistory.snapshot(),recovery:this.tunnelRecovery.snapshot()};
   }
   state(){const snapshot={};for(const name of ['terminal','browser','proxy','autosendBrowser','autosend','messaging','terminalTunnel','browserTunnel']){
     snapshot[name]=this.entries.get(name)?.state||'stopped';
@@ -399,9 +400,11 @@ class Runtime {
       fs.mkdirSync(p.tunnels,{recursive:true});
       const prefix=path.join(p.tunnels,target);
       const cfg=prefix+'.yaml',health=prefix+'-health.url';
+      const file=process.env.MCPGO_TUNNEL_CLIENT||p.tunnelClient;
+      if(process.platform==='win32')await confirmTunnelAbsent({file,id:assertTunnelId(cred.id)});
       if(!fs.existsSync(cfg))fs.writeFileSync(cfg,'{}\n',{flag:'wx',mode:0o600});
       try{fs.unlinkSync(health)}catch(e){if(e.code!=='ENOENT')throw e}
-      return {file:process.env.MCPGO_TUNNEL_CLIENT||p.tunnelClient,
+      return {file,
         args:clientArgs({tunnelId:cred.id,url,config:cfg,healthFile:health}),
         env:{...process.env,CONTROL_PLANE_API_KEY:cred.key},cwd:this.userData};
     }
@@ -409,7 +412,7 @@ class Runtime {
   }
   async launch(name,allowed=()=>true){
     const channel=channelFor(name);
-    const permitted=()=>this.running&&allowed()&&(!channel||this.recoveryMode!=='active'||this.tunnelRecovery.snapshot()[channel].desired);
+    const permitted=()=>this.running&&allowed()&&(!channel||this.tunnelRecovery.snapshot()[channel].desired);
     if(!permitted())return;
     const old=this.entries.get(name);
     if(old?.child)return;
@@ -432,6 +435,7 @@ class Runtime {
     }catch(e){
       diag(this.userData,'windows.runtime.plan.failure',{service:name,error:e.message,stack:e.stack});
       record.state=e.message==='ENOENT'?'waiting':'error: '+e.message;
+      if(channel&&['TUNNEL_OWNER_ALREADY_RUNNING','TUNNEL_OWNER_UNKNOWN'].includes(e.message)){this.report();return;}
       if(['browser','autosendBrowser'].includes(name)&&['SECURE_STORAGE_UNAVAILABLE','INVALID_ENCRYPTED_EXTENSION_TOKEN','EXTENSION_CONFIG_UNREADABLE'].includes(e.message)){
         this.report();return;
       }
@@ -441,7 +445,7 @@ class Runtime {
       register(p.env); // Keep plaintext credentials in memory for redaction only.
       diag(this.userData,'windows.runtime.process.launch',{service:name,file:p.file,args:p.args,cwd:p.cwd,
         envNames:Object.keys(p.env||{}).filter(k=>/^MCPGO_|^CONTROL_|^PLAYWRIGHT_/i.test(k))});
-      const child=spawn(p.file,p.args,{cwd:p.cwd,env:p.env,windowsHide:true,detached:true,
+      const child=spawn(p.file,p.args,{cwd:p.cwd,env:p.env,windowsHide:true,detached:!(channel&&process.platform==='win32'),
         stdio:['ignore','pipe','pipe']});
       record.child=child;
       // Decode complete UTF-8 lines before redaction: credential strings may
@@ -522,7 +526,7 @@ class Runtime {
   schedule(name,record){
     if(!this.running||this.entries.get(name)!==record||record.timer)return;
     const channel=channelFor(name);
-    if(channel&&this.recoveryMode==='active'){
+    if(channel){
       if(!this.replacing.has(name))this.tunnelRecovery.exited(channel);
       this.report();return;
     }
@@ -533,25 +537,14 @@ class Runtime {
   }
   async recoverTunnel(name,{manual=false,allowed=()=>true}={}){
     if(!['terminalTunnel','browserTunnel'].includes(name)||!this.running)return false;
-    if(this.recoveryMode==='active'){
-      if(!manual)return false;
-      return this.tunnelRecovery.manual(channelFor(name));
-    }
+    if(!manual)return false;
     const record=this.entries.get(name);
-    if(!record?.child||record.child.exitCode!==null)return false;
-    const pid=record.child.pid,channel=name==='terminalTunnel'?'terminal':'browser';
-    const key=this.channelKey(channel),e=this.snapshots.read(channel),local=e?.mcp,health=e?.tunnel;
-    if(!local||(channel==='browser'&&(!e.backend||!e.proxy))||!connectionHealth.fresh(e?.checkedAt,Date.now())||health==='auth'||health==='throttled')return false;
-    if(!manual&&health!=='down')return false;
-    const generation=this.generation,localPid=this.entries.get('terminal')?.child?.pid;
-    const owns=()=>allowed()&&this.running&&this.generation===generation&&this.entries.get(name)===record&&record.child?.pid===pid&&this.channelKey(channel)===key;
-    const telemetry=channel==='terminal'?null:await connectionHealth.readTelemetry('http://127.0.0.1:8940/healthz');
-    const busy=channel==='terminal'?!(await terminalDrain.drainTerminal({read:()=>connectionHealth.readTelemetry('http://127.0.0.1:12848/health'),canAct:()=>owns()&&localPid!=null&&this.entries.get('terminal')?.child?.pid===localPid})):
-      (!telemetry?.browserQueue||telemetry.browserQueue.active||telemetry.browserQueue.waiting>0||telemetry.browserQueue.quarantined);
-    if(busy)return false;
-    if(!owns())return false;
-    diag(this.userData,'windows.runtime.tunnel.recover',{service:name,manual});
-    killOwnedTree(pid);return true;
+    if(record&&!record.child&&['error: TUNNEL_OWNER_ALREADY_RUNNING','error: TUNNEL_OWNER_UNKNOWN'].includes(record.state)){
+      if(!this.tunnelRecovery.snapshot()[channelFor(name)].desired)return false;
+      await this.launch(name);
+      return this.entries.get(name)?.state==='running'||!!this.entries.get(name)?.child;
+    }
+    return this.tunnelRecovery.manual(channelFor(name));
   }
   async start(){
     diag(this.userData,'windows.runtime.start');
@@ -578,7 +571,6 @@ class Runtime {
       try{
         const e=await this.snapshots.refresh(channel);
         if(!e||!this.running||generation!==this.generation)return;
-        const name=this.channelNames(channel).at(-1),local=e.mcp,status=e.tunnel;
         const health=this.connectionState()[channel];
         this.healthHistory.observe(channel,health);
         const next=this.readinessState();
@@ -587,18 +579,7 @@ class Runtime {
           terminalTunnel:next.terminalTunnel,browserTunnel:next.browserTunnel,chrome:next.chrome};
         if(JSON.stringify(previous)!==JSON.stringify(this.readiness))diag(this.userData,'windows.runtime.readiness',this.readiness);
         this.report();
-        if(this.recoveryMode!=='active'){
-        const budget=this.recoveryBudget[name]??={failures:0,attempts:[],next:0,successes:0};
-        if(status==='ready'){budget.failures=0;if(++budget.successes>=2){budget.attempts=[];budget.next=0}}
-        else if(status==='down'&&local&&this.active(name)){
-          budget.successes=0;budget.failures++;const now=Date.now();budget.attempts=budget.attempts.filter(at=>now-at<3600000);
-          if(budget.failures>=3&&budget.attempts.length<3&&now>=budget.next){
-            if(await this.recoverTunnel(name)){budget.attempts.push(now);budget.next=now+60000*budget.attempts.length;budget.failures=0}
-          }
-        }else {budget.failures=0;budget.successes=0}
-        if(this.running&&generation===this.generation&&local&&this.channelNames(channel).slice(0,-1).every(n=>this.active(n))&&
-           !this.entries.get(name)?.child&&!this.entries.get(name)?.timer)this.launch(name);
-        }
+
       }catch{
         // The last completed snapshot expires naturally; never publish a
         // fabricated healthy result for an unexpected probe exception.
@@ -627,7 +608,6 @@ class Runtime {
     this.entries.clear();
     for(const channel of ['terminal','browser'])this.snapshots.invalidate(channel);
     this.browserVerificationFailure=null;
-    this.recoveryBudget={};
     this.readiness={terminalMcp:false,browserMcp:false,terminalTunnel:false,browserTunnel:false,chrome:null};
     this.browserProbePid=null;
     this.browserProbe=null;

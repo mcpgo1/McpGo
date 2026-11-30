@@ -109,14 +109,14 @@ extension Color {
     }
 }
 
-struct AgentState: Decodable { let loaded:Bool; let running:Bool; let pid:Int? }
+struct AgentState: Decodable { let loaded:Bool?; let running:Bool; let pid:Int? }
 struct TerminalState: Decodable { let oneshot:AgentState; let tunnel:AgentState; let configured:Bool? }
 struct BrowserState: Decodable { let browser:AgentState; let proxy:AgentState; let tunnel:AgentState; let backend:Bool; let proxyReady:Bool; let mcpReady:Bool?; let configured:Bool; struct ExtensionInfo:Decodable { let configured:Bool }; let extensionInfo:ExtensionInfo?
     private enum CodingKeys:String,CodingKey { case browser,proxy,tunnel,backend,proxyReady,mcpReady,configured; case extensionInfo="extension" }
     var channelConfigured:Bool { configured && extensionInfo?.configured != false }
 }
 struct MCPVersionState: Decodable { let terminal:String?; let playwright:String? }
-struct RecoveryChannelState: Decodable { let desired:Bool; let status:String; let nextRetryAt:Double?; let intentSource:String? }
+struct RecoveryChannelState: Decodable { let desired:Bool; let status:String; let nextRetryAt:Double?; let intentSource:String?; let lastProblem:String? }
 struct MCPRecoveryState: Decodable {
     let terminal:RecoveryChannelState?
     let playwright:RecoveryChannelState?
@@ -186,6 +186,11 @@ struct ConnectionPresentation {
         "TUNNEL_AUTH": "Требуется авторизация туннеля",
         "TUNNEL_AUTH_REQUIRED": "Требуется авторизация туннеля",
         "TUNNEL_REGION_RESTRICTED": "Провайдер ограничил подключение по региону",
+        "TUNNEL_OWNER_ALREADY_RUNNING": "Обнаружен другой экземпляр туннеля; запуск заблокирован",
+        "TUNNEL_OWNER_UNKNOWN": "Не удалось подтвердить отсутствие старого туннеля",
+        "LAUNCHD_STATE_UNKNOWN": "Не удалось проверить состояние launchd",
+        "RECOVERY_OWNER_NOT_EXCLUSIVE": "Для автовосстановления требуется безопасное переподключение старого агента",
+        "RETRY_BUDGET_EXHAUSTED": "Пауза после повторных отказов",
         "POLL_NETWORK_ERROR": "Сетевая ошибка при связи с OpenAI",
         "POLL_TIMEOUT": "OpenAI не ответил вовремя",
         "POLL_PROVIDER_ERROR": "Временная ошибка сервера OpenAI",
@@ -237,7 +242,7 @@ struct ConnectionPresentation {
         let visible = !["stale", "stopped", "unconfigured"].contains(state) && fresh
         var extraReasons: [String] = []
         if visible {
-            for code in [c?.tunnelReason, c?.browserReason].compactMap({ $0 }) where code != reason && reasons[code] != nil && !extraReasons.contains(code) {
+            for code in [c?.tunnelReason, c?.browserReason, rec?.lastProblem].compactMap({ $0 }) where code != reason && reasons[code] != nil && !extraReasons.contains(code) {
                 extraReasons.append(code)
             }
         }
@@ -270,6 +275,7 @@ struct ConnectionEvent: Decodable {
 struct HubState: Decodable {
     let installationRoot:String?
     let busy:Bool
+    let busyChannels:[String]?
     let terminal:TerminalState
     let playwright:BrowserState
     let mcpVersions:MCPVersionState?
@@ -281,7 +287,14 @@ struct ActionResult: Decodable { let ok:Bool?; let error:String? }
 
 @MainActor final class HubModel: ObservableObject {
     @Published var state: HubState?
-    @Published var busy = false
+    @Published private var activeGroups = Set<String>()
+    var busy:Bool { !activeGroups.isEmpty }
+    private func slot(_ group:String)->String { group == "terminal-tunnel" ? "terminal" : group }
+    func isBusy(_ group:String)->Bool {
+        if activeGroups.contains(slot(group)) { return true }
+        guard let state, let updated, healthClock.timeIntervalSince(updated) <= 30 else { return false }
+        return state.busyChannels?.contains(slot(group)) ?? state.busy
+    }
     @Published var error: String?
     @Published var notice: String?
     @Published var updated: Date?
@@ -296,7 +309,7 @@ struct ActionResult: Decodable { let ok:Bool?; let error:String? }
             Task { @MainActor in
                 guard let self else { return }
                 self.healthClock = Date()
-                if !self.busy { await self.refresh() }
+                await self.refresh()
             }
         }
         Task { await refresh() }
@@ -317,8 +330,8 @@ struct ActionResult: Decodable { let ok:Bool?; let error:String? }
         }
         let p=Process(); p.executableURL=URL(fileURLWithPath:"/bin/launchctl")
         p.arguments=["bootstrap","gui/\(uid)",plistPath]
-        p.standardOutput=Pipe(); p.standardError=Pipe()
-        do { try p.run(); p.waitUntilExit() } catch { print("Dashboard bootstrap: \(error)") }
+        p.standardOutput=FileHandle.nullDevice; p.standardError=FileHandle.nullDevice
+        do { try p.run() } catch { print("Dashboard bootstrap: \(error)") }
         print("McpGo dashboard bootstrap checked: \(svc)")
     }
     func refresh() async {
@@ -349,9 +362,10 @@ struct ActionResult: Decodable { let ok:Bool?; let error:String? }
         }
     }
     func perform(_ action:String, group:String) async {
-        guard !busy else { return }
-        busy=true; notice=nil
-        defer {busy=false}
+        let actionSlot=slot(group)
+        guard !activeGroups.contains(actionSlot) else { return }
+        activeGroups.insert(actionSlot); notice=nil
+        defer {activeGroups.remove(actionSlot)}
         // Refresh panel identity, not connection health, before acting on old data.
         if state?.installationRoot != root || (updated.map { Date().timeIntervalSince($0) > 30 } ?? true) {
             await refresh()
@@ -554,13 +568,13 @@ private struct ServicePanel: View {
                     .foregroundStyle(Palette.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ActionButton(title: "Запустить", symbol: "play.fill", kind: "primary", disabled: model.busy || model.state == nil) {
+                ActionButton(title: "Запустить", symbol: "play.fill", kind: "primary", disabled: model.isBusy(group)) {
                     Task { await model.perform("start", group: group) }
                 }
-                ActionButton(title: "Стоп", symbol: "stop.fill", kind: "danger", disabled: model.busy || model.state == nil) {
+                ActionButton(title: "Стоп", symbol: "stop.fill", kind: "danger", disabled: model.isBusy(group)) {
                     Task { await model.perform("stop", group: group) }
                 }
-                ActionButton(title: "Рестарт", symbol: "arrow.clockwise", kind: "normal", disabled: model.busy || model.state == nil) {
+                ActionButton(title: "Рестарт", symbol: "arrow.clockwise", kind: "normal", disabled: model.isBusy(group)) {
                     Task { await model.perform("restart", group: group) }
                 }
             }
@@ -955,13 +969,13 @@ private struct DashboardView: View {
                         Text("Доступность в конкретном чате подтверждается только вызовом инструмента из этого чата.")
                             .font(.system(size:11)).foregroundStyle(Palette.muted)
                         HStack {
-                            ActionButton(title:"Проверить локально",symbol:"checkmark.shield",kind:"normal",disabled:model.busy || model.state == nil) {
+                            ActionButton(title:"Проверить локально",symbol:"checkmark.shield",kind:"normal",disabled:model.isBusy("system")) {
                                 Task { await model.perform("verify-connection",group:"system") }
                             }
-                            ActionButton(title:"Terminal Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.busy || !terminalView.canRecover) {
+                            ActionButton(title:"Terminal Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.isBusy("terminal") || !terminalView.canRecover) {
                                 Task { await model.perform("recover-tunnel",group:"terminal") }
                             }
-                            ActionButton(title:"Browser Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.busy || !browserView.canRecover) {
+                            ActionButton(title:"Browser Tunnel",symbol:"arrow.clockwise",kind:"normal",disabled:model.isBusy("playwright") || !browserView.canRecover) {
                                 Task { await model.perform("recover-tunnel",group:"playwright") }
                             }
                         }

@@ -1,83 +1,66 @@
-# Connection recovery pilot (stage 2)
+# Connection recovery — upstream-first
 
-The dashboard and Windows runtime use the same CommonJS TunnelRecovery policy
-and consume the independent stage-1 HealthSnapshots. The policy never opens
-Chrome tabs or repeats a tool call. It owns each tunnel's automatic restart
-attempts independently; core MCP services are not restarted by this policy.
+The official OpenAI tunnel-client owns network polling, backpressure, retries
+and result delivery. McpGo's common TunnelRecovery controller owns only
+local poller replacement. The former runtime legacy controller is no longer
+loaded or packaged; its source is retained for historical compatibility tests.
 
-## Dev rollout and rollback
+## Ownership
 
-`MCPGO_RECOVERY_MODE` has three values:
+- macOS: launchd keeps the dashboard agent alive. The dashboard is the sole
+  tunnel replacement owner once both on-disk and loaded LaunchAgent ownership
+  are verified. Newly rendered tunnel plists disable KeepAlive and RunAtLoad.
+  Existing loaded legacy agents are not automatically stopped or overwritten.
+  An explicit, drained tunnel recovery (or explicit stop/start) migrates the
+  selected agent after launchctl confirms its absence. An inspection timeout
+  or foreign ownership never counts as absence.
+- Windows: the Electron main process owns Runtime and the common recovery
+  controller. The window/renderer can close or crash without stopping it.
+  When the existing autostart preference is enabled in a packaged app, use
+  Windows Task Scheduler in the logged-in user's interactive session, with
+  limited rights, IgnoreNew and three bounded restart attempts at one minute.
+  No task is registered in dev. Normal explicit Exit stops the agent.
+  The scheduler protects the instance it starts at logon, not an independently
+  started instance before the next logon.
+- Windows pollers are non-detached, using Node/libuv's process-lifetime
+  mechanism. Before spawning a poller, confirm there is no matching existing
+  process in the current interactive session using native Win32 process
+  inspection. Never kill an unknown process. If a legacy orphan or an
+  inaccessible process blocks the check, report the problem rather than
+  duplicate polling. A recovered agent cannot promise recovery of orphaned
+  core services; foreign occupied ports still fail closed.
 
-* `legacy` (default): stage-1 status, existing process supervision. It is the
-  rollback owner; no change to existing installed services is implicit.
-* `shadow`: the new controller observes the shared health snapshots and logs
-  SHADOW_WOULD_RESTART without process effects. Legacy alone controls the
-  processes. Shadow state has its own .shadow file, never the active budget.
-* `active`: the common controller alone schedules tunnel restarts. Windows
-  disables the legacy tunnel exit timer, health restart and opportunistic
-  launch; other core-service timers are unchanged. Use the active tray's
-  per-channel Start/Stop or existing Recover action. Exit from the app
-  suspends the owner and does not rewrite the user's intent.
+## Health and recovery
 
-On Windows launch an isolated dev Electron instance with the desired environment
-variable (PowerShell: `$env:MCPGO_RECOVERY_MODE = 'shadow'`, then the normal
-dev launcher; later use `active`). Do not launch it alongside another instance
-using the same user data or service ports. On Mac, the existing
-`scripts/setup_macos.py` renderer accepts that environment variable for a
-**new isolated pilot installation**. Shadow sets the dashboard flag but
-keeps previous LaunchAgent behavior. Active renders both tunnel agents with
-KeepAlive=false, RunAtLoad=false and an active ownership marker. The dashboard
-also gets the mode marker. An active dashboard refuses to act on foreign,
-legacy, or still-loaded unconverted agents, even if their plist was edited
-on disk. Existing owned plists are deliberately not rewritten by setup.
-For an existing dev install, plan the explicit, supervised transition of
-these three owned agents and re-bootstrap from the rendered plists only
-after integration and approval; changing the shell environment alone will
-not switch a registered LaunchAgent. Back up plists and recovery state;
-restore the previous mode/three plists on rollback. Do not run setup or
-switch agents on the production install as part of this stage.
+- One per-channel single flight and persisted retry budget for local process
+  replacement. Three ambiguous failures or a confirmed process exit enter
+  the budget. After six attempts the breaker opens, then admits one fenced
+  trial after a cooldown. Two healthy observations clear the budget.
+- No restart just because upstream reports a network error, a long poll,
+  HTTP 503 readiness, backpressure, authorization failure or rate limit.
+  Use the official health schema; compatibility fallback is only for older
+  clients without it. Never infer the health of a specific ChatGPT chat.
+- Explicit Stop is persisted. Wake/network changes invalidate earlier
+  evidence. Ownership, desired generation and local process identity are
+  checked before replacements, with drain and quarantine gates. The
+  controller does not replay commands or browser clicks.
+- Manual controls are independent by channel. UI monitoring continues while
+  another channel is busy. Transport failures and local service failures
+  are independently visible, with observation times and next attempt.
 
-Mac intent is taken from the existing explicit Dashboard Start/Stop record,
-not from a running PID. An unconfigured or absent intent never starts a
-tunnel on its own. Windows migrates configured credentials on first active
-startup, preserves explicit Stop through app restarts and settings changes,
-and resets a channel's retry budget on a genuine credential change. On
-Mac, explicit Start/restart re-establishes intent. Stage 5 owns broader
-migration/Overview UX.
+## Upstream references
 
-## Safety policy
+- https://github.com/openai/tunnel-client/blob/v0.0.21/docs/health.md
+- https://learn.microsoft.com/en-us/azure/architecture/patterns/circuit-breaker
+- https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset
+- https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal
+- https://github.com/libuv/libuv/blob/v1.x/src/win/process.c
+- https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects
 
-* Three ambiguous failed probes, or a confirmed owned tunnel exit, share
-  one persisted budget per channel; 5/10/20/40/80/120s backoff plus jitter.
-  Attempt reservation is written before the effect. Six attempts per
-  15-minute budget, then attention until readiness, explicit settings/intent
-  change or a distinct verified failure type. Two successful probes reset
-  the budget. A transient missing local MCP or network does not spend it.
-* 401/403 latch authorization-required; no automatic restart. 429 respects
-  Retry-After delta seconds or HTTP-date (30s controller fallback); the shared
-  health probe also honors an explicit header. A live /readyz=503 gets
-  diagnostic grace rather than a kill; a later confirmed process exit is
-  handled using the same controller and budget.
-* The owner, intent generation, and channel process identity are rechecked
-  after async probing/drain and before actions. Windows waits for the old
-  child to exit before launching a replacement. A replacement's own exit
-  cannot create a second retry timer. Mac checks ownership of both the
-  saved and loaded launchd configuration before kickstart/bootstrap.
-* The controller uses one timer and single flight per channel; explicit
-  wake invalidates old evidence and starts a fresh cycle. Windows subscribes
-  to Electron resume; both platforms detect a suspended event loop and
-  poll interface changes at the normal 5-second cadence. The interface
-  signature is never persisted or logged. VPN/routing changes without
-  interface changes rely on the regular probe, not an OS online guarantee.
-* For a live tunnel replacement, preserve existing drain/PTY and Playwright
-  queue/quarantine gates. Further PTY-preserving and unknown browser action
-  recovery are stages 3 and 4; the new policy does not replay requests.
+## Local verification / release gates
 
-## Acceptance boundary
-
-Run the focused Node tests and Mac template/packaging tests on the exact
-candidate. Do not call a simulated clock, mocked Windows runtime, or a
-rendered plist evidence of real installed Windows/macOS recovery. Both
-physical OSes still require the agreed sleep/network/VPN/exit scenarios with
-real Chrome, old chat, PTY and jobs, then the 20-cycle pilot and p95 measure.
+Run portable regression tests, actual macOS plutil fixture and Swift typecheck.
+Native Windows task registration, owner discovery, crash recovery and
+uninstaller need isolated Windows validation. Native DMG packaging and
+installed upgrade/rollback on both platforms are separate release gates.
+No production service is changed by the source-only local integration.

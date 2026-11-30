@@ -1,5 +1,5 @@
 'use strict';
-let working=false;
+const working=new Set();
 let last=null;
 let receivedAt=null;
 const presentation=globalThis.McpGoConnectionPresentation;
@@ -27,11 +27,11 @@ function render(data,received=false){
     const el=$(group+'-state'); el.textContent=view.label;el.className='state'+(on?' on':['stopped','unconfigured'].includes(view.state)?'':' partial');
     $(group+'-health-detail').textContent=presentation.detail(view);
     const block=document.querySelector('[data-group="'+group+'"]');
-    for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working||((Array.isArray(data.busyChannels)?data.busyChannels.includes(group):data.busy)&&now-receivedAt<=30000)||(btn.dataset.action==='recover-tunnel'&&!view.canRecover);
+    for(const btn of block.querySelectorAll('[data-action]'))btn.disabled=working.has(group)||((Array.isArray(data.busyChannels)?data.busyChannels.includes(group):data.busy)&&now-receivedAt<=30000)||(btn.dataset.action==='recover-tunnel'&&!view.canRecover);
   }
   mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов'+(Number.isInteger(data.terminalActivity?.active_requests)?' · PTY: '+data.terminalActivity.interactive_sessions+' · Запросы: '+data.terminalActivity.active_requests+' · Jobs: '+(data.terminalActivity.jobs?.active??'?'):'')+(data.terminalActivity?.lost_interactive_sessions?' · Потеряны PTY: '+data.terminalActivity.lost_interactive_sessions:''):'MCP не подтверждён');
   mark('terminal-tunnel',fresh(h.terminal)&&h.terminal.tunnel==='ready',
-    fresh(h.terminal)?(h.terminal.tunnel==='ready'?'Туннель готов':h.terminal.reason||h.terminal.tunnel):'Нет актуальной проверки',t.tunnel.running&&rec.terminal?.status==='NEEDS_ATTENTION');
+    fresh(h.terminal)?(h.terminal.tunnel==='ready'?'Туннель готов':terminal.reason):'Нет актуальной проверки',t.tunnel.running&&rec.terminal?.status==='NEEDS_ATTENTION');
   mark('playwright-browser',fresh(h.browser)&&h.browser.browser==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000,h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?'Очередь в карантине':h.browser?.browserReason==='BROWSER_QUEUE_BLOCKED'?'Очередь заблокирована':h.browser?.browser==='failed'?'Нет связи с расширением':browserOn?'Подключено':'Не подтверждено',p.browser.running&&!browserOn);
   const chromeState=p.browserSession?.browser || 'unknown';
   const chromeDetail=h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?'Очередь в карантине: исход действия неизвестен':
@@ -43,7 +43,7 @@ function render(data,received=false){
     p.proxyReady?(fresh(h.browser)&&h.browser.mcp?'MCP готов · '+chromeDetail:'MCP не подтверждён'):'Не запущен',
     p.proxy.running&&(p.mcpReady!==true||chromeState==='degraded'));
   mark('playwright-tunnel',fresh(h.browser)&&h.browser.tunnel==='ready',
-    p.configured?(fresh(h.browser)?(h.browser.tunnel==='ready'?'Туннель готов':h.browser.reason||h.browser.tunnel):'Нет актуальной проверки'):'Не настроен',
+    p.configured?(fresh(h.browser)?(h.browser.tunnel==='ready'?'Туннель готов':browser.reason):'Нет актуальной проверки'):'Не настроен',
     !p.configured||rec.playwright?.status==='NEEDS_ATTENTION');
   $('playwright-hint').textContent=p.extension && !p.extension.configured? 'Chrome Extension: '+p.extension.code+' — восстановите подключение в мастере McpGo.':!p.configured?
     'Для туннеля не хватает сохранённой конфигурации. Подробности в README.':
@@ -60,18 +60,18 @@ async function refresh(){
   for(const group of ['terminal','playwright']){
    $(group+'-state').textContent='Не подтверждён';
    $(group+'-health-detail').textContent=presentation.detail(presentation.project(null,null,null));
-   for(const btn of document.querySelectorAll('[data-group="'+group+'"] [data-action]'))btn.disabled=working||btn.dataset.action==='recover-tunnel';
+   for(const btn of document.querySelectorAll('[data-group="'+group+'"] [data-action]'))btn.disabled=working.has(group)||btn.dataset.action==='recover-tunnel';
   }
  }flash(e.message,true);}
  finally{refreshing=false}
 }
 let noticeTimeout;
 function flash(msg,error=false){const n=$('notice');n.textContent=msg;n.className='notice'+(error?' error':'');n.hidden=false;clearTimeout(noticeTimeout);noticeTimeout=setTimeout(()=>n.hidden=true,error?9000:3500);}
-async function act(group,action){if(working)return;working=true;if(last)render(last);
+async function act(group,action){if(working.has(group))return;working.add(group);if(last)render(last);
   try{const response=await fetch('/api/action',{method:'POST',signal:AbortSignal.timeout(300000),headers:{'content-type':'application/json','x-mcp-hub':'dashboard'},body:JSON.stringify({group,action})});const obj=await response.json();if(!response.ok)throw Error(obj.error||'Действие не выполнено');if(obj.status)render(obj.status,true);flash(action==='start'?'Запуск выполнен':action==='stop'?'Остановлено':action==='restart'?'Перезапущено':action==='recover-tunnel'?'Попытка переподключения выполнена':'Открыто');}
-  catch(e){flash(e.message,true);}finally{working=false;if(last)render(last);await refresh();}
+  catch(e){flash(e.message,true);}finally{working.delete(group);if(last)render(last);await refresh();}
 }
 document.querySelectorAll('.service').forEach(el=>el.querySelectorAll('button[data-action]').forEach(btn=>btn.addEventListener('click',()=>act(el.dataset.group,btn.dataset.action))));
 $('refresh').addEventListener('click',refresh);$('folder').addEventListener('click',()=>act('system','folder'));$('logs').addEventListener('click',()=>act('system','logs'));
 $('verify-connection').onclick=()=>act('system','verify-connection');
-refresh();setInterval(()=>{if(last)render(last);},1000);setInterval(()=>{if(!working)refresh();},3500);
+refresh();setInterval(()=>{if(last)render(last);},1000);setInterval(refresh,3500);

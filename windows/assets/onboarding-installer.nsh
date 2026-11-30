@@ -14,3 +14,10 @@
   FileWrite $0 "nsis.install.files-copied$\r$\n"
   FileClose $0
 !macroend
+
+; Remove only the per-user owned startup task, preserving settings and jobs.
+!macro customUnInstall
+  IfFileExists "$INSTDIR\McpGo.exe" 0 +3
+  ExecWait '"$INSTDIR\McpGo.exe" --unregister-background' $0
+  DetailPrint "McpGo background registration cleanup exit: $0"
+!macroend

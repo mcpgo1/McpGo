@@ -18,7 +18,7 @@ authorization, throttling, queue backpressure and stopped polling. Preserve
 real observation timestamps, show both local and provider faults, and do not
 invent a retry deadline when the provider is already polling.
 
-The existing opt-in active recovery controller guards **local process
+The shared active recovery controller guards **local process
 replacement only**. The circuit breaker opens after the bounded restart
 budget and allows one fenced half-open trial after a 15-minute cooldown
 (with jitter after a trial); persisted state prevents a restart loop after
@@ -28,6 +28,6 @@ Terminal and Playwright retain separate observations and recovery budgets.
 
 Release gates: native Windows build and smoke tests, macOS DMG build,
 installed upgrade/rollback without losing explicit stop intent, and live
-provider checks. Existing LaunchAgent ownership/migration and Windows tray
-lifecycle are not replaced by this change. Do not treat upstream health or
+provider checks. See CONNECTION_RECOVERY.md for the single-owner migration, Windows native
+background startup, and remaining real-device acceptance boundaries. Do not treat upstream health or
 portable tests as proof of real-device availability.

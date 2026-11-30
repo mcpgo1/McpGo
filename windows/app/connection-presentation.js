@@ -7,6 +7,8 @@
   LOCAL_MCP_UNAVAILABLE:'Локальный MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',
   BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',
   BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',BROWSER_QUEUE_UNCONFIRMED:'Нет данных очереди Playwright',TUNNEL_AUTH:'Требуется авторизация туннеля',TUNNEL_AUTH_REQUIRED:'Требуется авторизация туннеля',TUNNEL_REGION_RESTRICTED:'Провайдер ограничил подключение по региону',
+  TUNNEL_OWNER_ALREADY_RUNNING:'Обнаружен другой экземпляр туннеля; запуск заблокирован',TUNNEL_OWNER_UNKNOWN:'Не удалось подтвердить отсутствие старого туннеля',
+  LAUNCHD_STATE_UNKNOWN:'Не удалось проверить состояние launchd',RECOVERY_OWNER_NOT_EXCLUSIVE:'Для автовосстановления требуется безопасное переподключение старого агента',RETRY_BUDGET_EXHAUSTED:'Пауза после повторных отказов',
   POLL_NETWORK_ERROR:'Сетевая ошибка при связи с OpenAI',POLL_TIMEOUT:'OpenAI не ответил вовремя',POLL_PROVIDER_ERROR:'Временная ошибка сервера OpenAI',POLL_BACKPRESSURE:'Polling приостановлен: очередь занята',POLL_STOPPED:'Polling остановлен',POLL_RETRYING:'Провайдер повторяет подключение',POLL_NOT_CONFIRMED:'Нет свежего успешного polling',POLL_EVIDENCE_UNAVAILABLE:'Нет данных о polling',TUNNEL_DOWN:'Туннель не отвечает',TUNNEL_STARTING:'Туннель не готов',TUNNEL_THROTTLED:'Ограничение запросов',
   TUNNEL_UNMONITORED:'Туннель не проверяется',TUNNEL_UNKNOWN:'Туннель не проверяется',
   BROWSER_CONNECTION_FAILED:'Нет связи с Chrome Extension',BROWSER_NOT_RECENTLY_VERIFIED:'Доступ к вкладкам давно не проверялся',
@@ -33,7 +35,7 @@
   }
   if(!Object.hasOwn(labels,state))state='unknown';
   const visible=!['stale','stopped','unconfigured'].includes(state)&&fresh;
-  const extra=visible?[...new Set([c?.tunnelReason,c?.browserReason])].filter(code=>code&&code!==reason&&Object.hasOwn(reasons,code)):[];
+  const extra=visible?[...new Set([c?.tunnelReason,c?.browserReason,rec?.lastProblem])].filter(code=>code&&code!==reason&&Object.hasOwn(reasons,code)):[];
   return {state,label:labels[state],reason:(reason?reasons[reason]||reason:state==='ready'?'Локальный MCP и связь с OpenAI подтверждены':'Соединение не подтверждено')+extra.map(code=>' · '+reasons[code]).join(''),
    canRecover:fresh&&!panelExpired&&configured===true&&(rec?.desired!==false||rec?.intentSource==='new')&&c?.mcp===true&&!['auth','throttled'].includes(c.tunnel)&&!c.queue?.blocked&&!c.queue?.quarantined,
    lastSuccessAt:finite(c?.lastSuccessAt)?c.lastSuccessAt:null,

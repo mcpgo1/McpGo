@@ -140,6 +140,8 @@ function render(data) {
   if(!data.terminal?.id || !data.browserTunnel?.id)navigate('onboarding');
   else if(!data.terminal?.configured||!data.browserTunnel?.configured)navigate('onboarding');
  }
+ const startup=$('background-startup-status');
+ if(startup)startup.textContent=({scheduled:'Автозапуск и восстановление через планировщик Windows',disabled:'Автозапуск отключён',dev:'Планировщик не изменяется в dev',unconfirmed:'Настройка планировщика не подтверждена'})[data.backgroundStartup]||'';
  lastOverview=data;receivedAt=Date.now();
  syncWizardIds(data);
  updateSummary(data);

@@ -183,5 +183,6 @@ class TunnelRecovery {
     s.failures=0;s.status='RECOVERING';return true;
   }
 }
-function recoveryMode(value=process.env.MCPGO_RECOVERY_MODE){return ['shadow','active'].includes(value)?value:'legacy'}
+// One production owner. The class still supports shadow simulation in tests.
+function recoveryMode(){return 'active'}
 module.exports={TunnelRecovery,recoveryMode,recoveryConstants:{BACKOFF,WINDOW,NOT_READY_GRACE,FAILURES_REQUIRED}};

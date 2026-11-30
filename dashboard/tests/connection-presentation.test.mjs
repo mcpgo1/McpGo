@@ -30,6 +30,7 @@ const cases=[
  {name:'queue quarantine visible even when tunnel is down',c:{...bad,browser:'failed',browserReason:'BROWSER_QUEUE_QUARANTINED',queue:{quarantined:true}},rec:recovery,configured:true,expected:'recovering',recover:false},
  {name:'provider region denial',c:{...bad,state:'auth',reason:'TUNNEL_REGION_RESTRICTED',tunnel:'auth'},rec:recovery,configured:true,expected:'auth',recover:false},
  {name:'simultaneous local and provider failure',c:{...bad,mcp:false,reason:'LOCAL_MCP_UNAVAILABLE',tunnelReason:'POLL_NETWORK_ERROR',pollState:'polling',lastTunnelPollAt:checked-5000},configured:true,expected:'degraded',recover:false},
+ {name:'old launchd owner',c:good,rec:{desired:true,status:'UNMONITORED',lastProblem:'RECOVERY_OWNER_NOT_EXCLUSIVE'},configured:true,expected:'ready',recover:true},
  {name:'future clock evidence invalid',c:{...good,checkedAt:now+1},configured:true,expected:'stale',recover:false},
 ].map(c=>({now,receivedAt:checked,...c}));
 const project=(api,x)=>api.project(x.c,x.rec,x.configured,x.now,x.receivedAt);

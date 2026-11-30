@@ -91,7 +91,8 @@ class TunnelLaunchAgentTests(unittest.TestCase):
             self.assertEqual(dashboard["EnvironmentVariables"]["MCPGO_RECOVERY_MODE"], "active")
         with patch.dict(os.environ, {"MCPGO_RECOVERY_MODE": "shadow"}):
             config = mod.render(ROOT / "launchagents/com.chatterminalhub.tunnel.plist", "/opt/homebrew/bin/node")
-            self.assertIsInstance(config["KeepAlive"], dict)
+            self.assertFalse(config["KeepAlive"])
+            self.assertEqual(config["EnvironmentVariables"]["MCPGO_RECOVERY_MODE"], "active")
 
     def test_portable_template_renders_for_current_user(self):
         import importlib.util
