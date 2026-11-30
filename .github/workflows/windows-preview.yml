@@ -8,6 +8,7 @@ on:
       - 'playwright/**'
       - 'dashboard/**'
       - '.github/workflows/windows-preview.yml'
+      - 'tools/tunnel_client_release.json'
   pull_request:
     paths:
       - 'windows/**'
@@ -15,6 +16,7 @@ on:
       - 'playwright/**'
       - 'dashboard/**'
       - '.github/workflows/windows-preview.yml'
+      - 'tools/tunnel_client_release.json'
 permissions:
   contents: read
 jobs:
@@ -41,6 +43,12 @@ jobs:
       - name: Prepare signed-source pinned Windows tools
         shell: pwsh
         run: python windows/prepare-runtime.py
+      - name: Verify pinned tunnel-client version
+        shell: pwsh
+        run: |
+          $expected = (Get-Content tools/tunnel_client_release.json | ConvertFrom-Json).version.TrimStart('v')
+          $actual = & windows/vendor/tunnel/tunnel-client.exe --version
+          if ($LASTEXITCODE -ne 0 -or !($actual -match [regex]::Escape($expected))) { throw "Unexpected tunnel client version" }
       - name: Install Windows app
         shell: pwsh
         run: npm ci --prefix windows --no-audit --no-fund
