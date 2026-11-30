@@ -70,12 +70,13 @@ function terminalEndpoint(configPath) {
   if(!/^exec\/[a-f0-9]{64}$/.test(value.mcpPath))throw Error('INVALID_LOCAL_MCP_CONFIG');
   return 'http://127.0.0.1:12848/'+value.mcpPath;
 }
-function clientArgs({tunnelId,url,config,healthFile}) {
+function clientArgs({tunnelId,url,config,healthFile,pollTimeout=process.env.CONTROL_PLANE_POLL_TIMEOUT||'15s'}) {
   assertTunnelId(tunnelId);
   if(!/^http:\/\/127\.0\.0\.1:(12848|8940)\/(?:mcp|exec\/[a-f0-9]{64})$/.test(url))
     throw Error('INVALID_LOCAL_MCP_URL');
   return ['run','--config',config,'--control-plane.tunnel-id',tunnelId,
     '--control-plane.api-key','env:CONTROL_PLANE_API_KEY',
+    '--control-plane.poll-timeout',pollTimeout,
     '--mcp.server-url',url,'--health.listen-addr','127.0.0.1:0',
     '--health.url-file',healthFile];
 }

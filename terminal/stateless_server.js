@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const jobs = require('./job_runtime.js');
+const activityMonitor=jobs.createActivityMonitor();
 const platform=require('./platform.js');
 const interactive=require('./interactive_runtime.cjs');
 const files=process.env.MCPGO_ENABLE_FILES==='1'?require('./files_tools.cjs'):null;
@@ -137,7 +138,7 @@ const server = http.createServer(async (req, res) => {
       active_requests:activeRequests,
       server_instance:serverInstance,
       lost_interactive_sessions:interactive.lostCount(),
-      jobs:jobs.activity(),
+      jobs:activityMonitor.read(),
       observedWireCalls:{...observedWireCalls},lastSuccessfulCallAt
     });
   }
@@ -272,6 +273,7 @@ server.listen(PORT, '127.0.0.1', () => {
 });
 
 function stopServer(){
+  activityMonitor.stop();
   interactive.shutdown();
   server.close(()=>process.exit(0));
   setTimeout(()=>process.exit(0),3000).unref();

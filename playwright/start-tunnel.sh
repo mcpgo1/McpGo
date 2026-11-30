@@ -30,5 +30,6 @@ exec tunnel-client run \
   --config "$MCP/.cache/tunnel-empty-config.yaml" \
   --control-plane.tunnel-id "${CONTROL_PLANE_TUNNEL_ID:-}" \
   --control-plane.api-key env:CONTROL_PLANE_API_KEY \
+  --control-plane.poll-timeout "${CONTROL_PLANE_POLL_TIMEOUT:-15s}" \
   --mcp.server-url 'http://127.0.0.1:8940/mcp' \
   --health.listen-addr 127.0.0.1:0

@@ -36,3 +36,12 @@ test('queue waiting budget expires without dispatch',async()=>{
  await assert.rejects(q.acquire({budgetMs:2}),/WAIT_TIMEOUT/);
  assert.equal(q.status().waiting,0);release();
 });
+
+test('idle monitor never joins a busy queue or bypasses quarantine',async()=>{
+ const q=new BrowserActionQueue();const release=await q.acquire();
+ const next=q.acquire();assert.equal(q.tryAcquireIdle(),null);release();
+ const done=await next;assert.equal(q.tryAcquireIdle(),null);done();
+ const idle=q.tryAcquireIdle();assert.equal(typeof idle,'function');
+ assert.equal(q.status().active,true);idle();q.quarantine();
+ assert.equal(q.tryAcquireIdle(),null);
+});

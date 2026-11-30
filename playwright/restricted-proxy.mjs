@@ -1005,6 +1005,54 @@ const server = http.createServer(async (req,res) => {
     if (!res.writableEnded) error(res,502,'MCP backend request failed or timed out');
   }
 });
+// Refresh real Chrome evidence during idle periods, through the same private
+// session, queue and durable execution fence as user reads. /healthz stays
+// passive. No navigation, focus change, tab leasing or new workspace.
+const monitorTest=process.env.NODE_ENV==='test';
+const monitorEvery=monitorTest?Number(process.env.MCPGO_TEST_BROWSER_MONITOR_TICK_MS||0):30000;
+const monitorAge=monitorTest?Number(process.env.MCPGO_TEST_BROWSER_MONITOR_AGE_MS||100):60000;
+let monitorLastAttempt=0;
+async function refreshIdleBrowserEvidence(){
+ const state=browserSession.status(),now=Date.now(),last=Date.parse(state.lastConnectedAt||'');
+ // Don't auto-attach a never-authorized/never-verified browser. Normal user
+ // operations or explicit Verify establish the first real browser connection.
+ if(!Number.isFinite(last)||now-last<monitorAge||now-monitorLastAttempt<monitorEvery||
+    state.cooldownMs>0)return;
+ const unlock=browserQueue.tryAcquireIdle();
+ if(!unlock)return;
+ monitorLastAttempt=now;
+ try{
+  if(!sharedSessionId)await ensurePrivatePlaywright();
+  const sid=sharedSessionId;
+  if(!sid)return;
+  browserSession.beforeBrowserCall();
+  const response=await upstreamRequest({jsonrpc:'2.0',id:'mcpgo-idle-health-'+randomUUID(),
+    method:'tools/call',params:{name:'browser_tabs',arguments:{action:'list'}}},
+    {'mcp-session-id':sid},'POST',PRECHECK_MS);
+  if(isExpired(response)){expireSession(sid);return;}
+  if(browserTransportFailedFromTabList(response)){
+   browserSession.recordBrowserEvent('browser_disconnected');return;
+  }
+  const message=response.message;
+  if(response.status===200&&!message?.error&&!message?.result?.isError&&
+     extractMcpToolText(response).includes('### Result')){
+   browserSession.recordBrowserResult(response);
+  }else{
+   // No positive evidence from an empty/malformed/rejected tab list.
+   browserSession.recordBrowserEvent('outcome_unknown','BROWSER_MONITOR_UNCONFIRMED');
+  }
+ }catch(e){
+  // upstreamRequest already quarantines an unproved execution. Don't bypass
+  // it or turn an uncertain outcome into a successful health observation.
+  if(!browserQueue.status().quarantined&&!(e instanceof BrowserReconnectError))
+   browserSession.recordBrowserEvent('transport_unavailable');
+ }finally{unlock();}
+}
+if(Number.isFinite(monitorEvery)&&monitorEvery>0){
+ const timer=setInterval(()=>{void refreshIdleBrowserEvidence().catch(()=>{})},monitorEvery);
+ timer.unref();
+ server.once('close',()=>clearInterval(timer));
+}
 server.listen(LISTEN_PORT,'127.0.0.1',()=>{
   console.log('Safe Playwright MCP proxy at http://localhost:' + LISTEN_PORT + '/mcp');
   console.log('Serializes shared-browser tool calls; optional durable write receipts; unsafe arbitrary code blocked');

@@ -14,5 +14,6 @@ HEALTH_DIR="$HOME/Library/Application Support/McpGo/terminal"
 HEALTH_FILE="$HEALTH_DIR/tunnel-health.url"
 /bin/rm -f "$HEALTH_FILE"
 exec "${MCPGO_TUNNEL_CLIENT:-$(command -v tunnel-client)}" run --profile chat-terminal-hub \
+  --control-plane.poll-timeout "${CONTROL_PLANE_POLL_TIMEOUT:-15s}" \
   --health.listen-addr 127.0.0.1:0 \
   --health.url-file "$HEALTH_FILE"

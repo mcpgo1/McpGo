@@ -64,3 +64,11 @@ Native Windows task registration, owner discovery, crash recovery and
 uninstaller need isolated Windows validation. Native DMG packaging and
 installed upgrade/rollback on both platforms are separate release gates.
 No production service is changed by the source-only local integration.
+
+## Long-poll transport compatibility
+
+Use the official OpenAI `--control-plane.poll-timeout` with a McpGo default of 15 seconds on both platforms; `CONTROL_PLANE_POLL_TIMEOUT` can override it. Keep the upstream deadline guardrail and retry policy. On the 2026-11-30 Mac dev network, 30-second empty polls repeatedly failed with network_error while a 15-second Terminal comparison completed consecutive polls. This is a transport compatibility tuning, not proof that a particular VPN or upstream intermediary is at fault. Shorter empty polls increase request frequency; do not add a second polling loop.
+
+## Idle Chrome health confirmation
+
+The proxy retains the five-minute freshness bound for actual Chrome evidence. After a previously confirmed browser connection, it checks idle evidence every 30 seconds and requests only a read-only browser_tabs(list) when the last success is at least 60 seconds old. It uses the existing private session, idle queue acquisition and durable execution fence; busy or quarantined queues are skipped. It does not create a workspace, select or open a tab, or start an unverified initial connection. HTTP healthz itself remains passive. Only a completed tab-list result renews the observation. Explicit disconnects and unproved responses remain failures/unknown rather than false green.

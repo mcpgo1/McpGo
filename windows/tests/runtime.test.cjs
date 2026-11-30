@@ -11,6 +11,9 @@ test('tunnel keys never appear in command arguments',()=>{
  assert.equal(args.includes('super-secret'),false);
  assert.deepEqual(args.slice(0,2),['run','--config']);
  assert.equal(args[args.indexOf('--control-plane.api-key')+1],'env:CONTROL_PLANE_API_KEY');
+ assert.equal(args[args.indexOf('--control-plane.poll-timeout')+1],process.env.CONTROL_PLANE_POLL_TIMEOUT||'15s');
+ const custom=clientArgs({tunnelId:'tunnel_valid',url:'http://127.0.0.1:8940/mcp',config:'config',healthFile:'health',pollTimeout:'20s'});
+ assert.equal(custom[custom.indexOf('--control-plane.poll-timeout')+1],'20s');
  for(const unsafe of ['http://evil/mcp','http://0.0.0.0:8940/mcp','http://127.0.0.1:8940/secret'])
    assert.throws(()=>clientArgs({tunnelId:'tunnel_valid',url:unsafe}),/INVALID_LOCAL_MCP_URL/);
  assert.throws(()=>assertTunnelId('tunnel_../bad'),/INVALID_TUNNEL_ID/);

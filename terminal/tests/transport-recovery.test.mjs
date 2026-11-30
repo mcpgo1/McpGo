@@ -88,7 +88,7 @@ test('isolated transport replacement keeps PTY and 4 jobs; lost response recover
    assert.equal(result.state,'exited');assert.equal(result.exit_code,0);assert.equal(result.timed_out,false);
   }
   assert.equal(fs.readFileSync(marker,'utf8'),'once\n');
-  assert.equal((await health()).jobs.active,0);
+  await until(async()=>{const h=await health();return h.jobs.active===0&&Number.isFinite(h.jobs.checkedAt)?h:null});
   await stop(server,'SIGKILL');await startServer();
   const restarted=await health();assert.notEqual(restarted.server_instance,generation);
   assert.equal(restarted.interactive_sessions,0);assert.equal(restarted.lost_interactive_sessions,1);

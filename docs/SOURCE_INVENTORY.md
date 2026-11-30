@@ -26,7 +26,7 @@
 | `scripts/build_release_dmg.py` | 424 | `8fc5b6522e50b817` |
 | `scripts/dev_preview_macos.sh` | 262 | `55b3186575d0b715` |
 | `scripts/dev_sync_playwright_seed.py` | 77 | `0701cceb1d99a9f9` |
-| `scripts/dev_sync_runtime.py` | 125 | `dae9fffd434a9f3c` |
+| `scripts/dev_sync_runtime.py` | 125 | `d064fdfaf9873e36` |
 | `scripts/launch-macos.sh` | 14 | `7d72876cae38bdef` |
 | `scripts/setup_macos.py` | 253 | `a16ec2e0195b6b6c` |
 | `scripts/upgrade_runtime.py` | 304 | `a72f946228909485` |
@@ -64,7 +64,7 @@
 | `terminal/doctor-tunnel.sh` | 9 | `75ee2ac7c68d68dc` |
 | `terminal/files_tools.cjs` | 139 | `520a611f2671f344` |
 | `terminal/interactive_runtime.cjs` | 198 | `aab97b15ffbbb746` |
-| `terminal/job_runtime.js` | 391 | `9319bed6a42b8814` |
+| `terminal/job_runtime.js` | 436 | `5c651903eb1211ce` |
 | `terminal/job_worker.js` | 177 | `e2a7edcb4b136a69` |
 | `terminal/platform.js` | 45 | `d2a2980aa6b6ccf5` |
 | `terminal/pty_worker.py` | 101 | `b0c583da2e789dae` |
@@ -72,20 +72,21 @@
 | `terminal/resource_locks.js` | 115 | `9ce453171f65a5be` |
 | `terminal/resource_policy.js` | 41 | `b61ce30415f60633` |
 | `terminal/restart-when-idle.sh` | 15 | `50edcbd17bca488c` |
-| `terminal/run-tunnel.sh` | 18 | `bef8ac560df5a4df` |
+| `terminal/run-tunnel.sh` | 19 | `e2dd37f80591ad7c` |
 | `terminal/save-tunnel-key.sh` | 8 | `f43d8533d7294f74` |
-| `terminal/stateless_server.js` | 280 | `ec0b1e17e0982175` |
+| `terminal/stateless_server.js` | 282 | `2fe6769526b8c2be` |
 | `terminal/tests/conpty-worker.test.cjs` | 39 | `aea67d8edb2e59ca` |
 | `terminal/tests/files-tools.test.cjs` | 53 | `8ebf6b8ca740aaad` |
+| `terminal/tests/job-activity-monitor.test.mjs` | 19 | `14ae2d6b96c6ef42` |
 | `terminal/tests/job-runtime.test.cjs` | 169 | `c9186d06e9a7c7c5` |
 | `terminal/tests/platform.test.cjs` | 44 | `640becf3dc739b69` |
 | `terminal/tests/resource-locks.test.cjs` | 47 | `183d0b37ff502f1c` |
 | `terminal/tests/resource-policy.test.cjs` | 27 | `ff465931e3fb420c` |
 | `terminal/tests/stateless-mcp.test.mjs` | 241 | `403860531f56baba` |
-| `terminal/tests/transport-recovery.test.mjs` | 109 | `df44da0b91e9d0d8` |
+| `terminal/tests/transport-recovery.test.mjs` | 109 | `bbb0bf98532abb5e` |
 | `playwright/action-guard.mjs` | 97 | `3d039c6b654832f1` |
 | `playwright/agent-scope.mjs` | 76 | `c537f626aa0b2331` |
-| `playwright/browser-queue.mjs` | 80 | `f3edc8efb5a49900` |
+| `playwright/browser-queue.mjs` | 85 | `bd72be71b20a28bd` |
 | `playwright/browser-session-manager.mjs` | 92 | `7a111667b563fb67` |
 | `playwright/browser-workspace.mjs` | 80 | `f458f18d8fe3d4a2` |
 | `playwright/chatgpt-url.mjs` | 27 | `3c421729cfd2ad73` |
@@ -104,9 +105,9 @@
 | `playwright/qa/inspect-direct-tab-ids.mjs` | 44 | `6db1099791c96f04` |
 | `playwright/qa/isolated-chrome-smoke.mjs` | 313 | `06901d811eb29b6b` |
 | `playwright/qa/live-agent-smoke.mjs` | 135 | `9622e3e0b10bc70f` |
-| `playwright/restricted-proxy.mjs` | 1011 | `95b6865df4f53de1` |
+| `playwright/restricted-proxy.mjs` | 1059 | `9da79bd9486f3009` |
 | `playwright/smoke.mjs` | 66 | `fc3b86bd1bcf3b65` |
-| `playwright/start-tunnel.sh` | 34 | `e7137fc1a191250f` |
+| `playwright/start-tunnel.sh` | 35 | `cf88fdc137cb1e08` |
 | `playwright/start.sh` | 11 | `26212bcc0ca261da` |
 | `playwright/tab-lease-manager.mjs` | 60 | `f6c3182c8cf987dc` |
 | `playwright/test-access.mjs` | 9 | `f100dd6f8f1c5936` |
@@ -114,8 +115,9 @@
 | `playwright/tests/agent-scope.test.mjs` | 41 | `34192d0c2b16b9f3` |
 | `playwright/tests/browser-connection.test.mjs` | 149 | `b13b6f9b5df8fe72` |
 | `playwright/tests/browser-heartbeat-launch.test.mjs` | 19 | `a6afe8cd211932af` |
+| `playwright/tests/browser-idle-monitor.test.mjs` | 67 | `53c67b02b8528926` |
 | `playwright/tests/browser-queue-recovery.test.mjs` | 271 | `1dada068f731445e` |
-| `playwright/tests/browser-queue.test.mjs` | 38 | `b85a7c3923168452` |
+| `playwright/tests/browser-queue.test.mjs` | 47 | `4bb0b6330bf5d69c` |
 | `playwright/tests/browser-session-manager.test.mjs` | 102 | `6835ea4885c306a9` |
 | `playwright/tests/browser-workspace.test.mjs` | 81 | `0681881a371e6754` |
 | `playwright/tests/chatgpt-url.test.mjs` | 28 | `6845b17c8bb8f6ec` |
@@ -172,7 +174,7 @@
 | `messaging/tests/test_http.py` | 93 | `5e2d25c3c4ca249d` |
 | `messaging/tests/test_lifecycle.py` | 100 | `5c4129c953f89b7f` |
 | `launchers/browser.mjs` | 118 | `4001e252d300a63a` |
-| `launchers/tunnel.mjs` | 48 | `3c474de2e55d4ab6` |
+| `launchers/tunnel.mjs` | 48 | `94065433c017dd01` |
 | `launchagents/com.chatterminalhub.oneshot.plist` | 23 | `8acc4462df168bc5` |
 | `launchagents/com.chatterminalhub.tunnel.plist` | 38 | `0f724d41636bb7c9` |
 | `launchagents/com.mcphub.autosend.browser.plist` | 21 | `39833c2bf355d0d6` |
@@ -210,7 +212,7 @@
 | `windows/app/onboarding.cjs` | 131 | `97c45113795493ec` |
 | `windows/app/preload.cjs` | 31 | `e292e58fdcac2f8c` |
 | `windows/app/renderer.js` | 610 | `deef845476d916d9` |
-| `windows/app/runtime.cjs` | 617 | `65168cc1254727c5` |
+| `windows/app/runtime.cjs` | 618 | `3109fba115a06361` |
 | `windows/app/settings.cjs` | 134 | `42b86a021b7f9d82` |
 | `windows/app/skills.cjs` | 21 | `de7909af66e28156` |
 | `windows/app/style.css` | 160 | `fb839b597d10b459` |
@@ -218,8 +220,8 @@
 | `windows/app/updates.cjs` | 54 | `09dc73bf45d81206` |
 | `windows/app/wizard-doctor.cjs` | 15 | `18016e0c400ee70b` |
 | `windows/onboarding_cli.py` | 141 | `ff9d2814a868423a` |
-| `windows/package-lock.json` | 3682 | `656c222c37b85300` |
-| `windows/package.json` | 160 | `ee5b5ad9814fbfea` |
+| `windows/package-lock.json` | 3682 | `c2c8acbbacd3e224` |
+| `windows/package.json` | 160 | `18b43d6ff885d6a8` |
 | `windows/prepare-runtime.py` | 111 | `9bec3a347bf3e391` |
 | `windows/tests/background-startup.test.cjs` | 26 | `4a452a27b6046b14` |
 | `windows/tests/browser-agent-parity.test.cjs` | 43 | `05db9f408f33cf93` |
@@ -231,7 +233,7 @@
 | `windows/tests/onboarding-ui.test.cjs` | 77 | `3ef17920e476bfb0` |
 | `windows/tests/package.test.cjs` | 85 | `ba7e3ee1967d7aa8` |
 | `windows/tests/python-runtime.test.cjs` | 48 | `168d2133de62f02c` |
-| `windows/tests/runtime.test.cjs` | 225 | `a82b9394a1db5727` |
+| `windows/tests/runtime.test.cjs` | 228 | `9e9d5a81277cbddd` |
 | `windows/tests/settings.test.cjs` | 122 | `fd68e57b4b0c2677` |
 | `windows/tests/skills.test.cjs` | 41 | `afb59e0397546192` |
 | `windows/tests/supervisor.test.cjs` | 91 | `23b086a9d6ad48c2` |
@@ -240,6 +242,6 @@
 | `windows/tests/updates.test.cjs` | 36 | `669ce88d7f88ea64` |
 | `windows/verify-build.py` | 127 | `857843d2fcf92668` |
 
-Всего файлов в выбранном source-only срезе: **233**.
+Всего файлов в выбранном source-only срезе: **235**.
 
 Важно: отсутствие файла в этом инвентаре не доказывает отсутствие выполняемого кода где-либо на диске. Исторические или генерируемые компоненты намеренно исключены; для публичного исходного архива требуется отдельный полный аудит tree.

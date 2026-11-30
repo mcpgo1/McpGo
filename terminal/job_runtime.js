@@ -220,6 +220,48 @@ function activity(){
  }
  return counts;
 }
+// Health telemetry is advisory, never a synchronous full registry scan in
+// the HTTP event loop. Keep the exact existing calculation in a Node worker.
+function createActivityMonitor({intervalMs=5000,ttlMs=30000,scanTimeoutMs=30000}={}){
+ const {Worker}=require('node:worker_threads');
+ let snapshot=null,worker=null,timer=null,deadline=null,stopped=false;
+ const schedule=()=>{
+  if(stopped)return;
+  timer=setTimeout(scan,intervalMs);timer.unref();
+ };
+ function scan(){
+  if(stopped||worker)return;
+  try{
+   const current=new Worker(__filename,{workerData:{mcpgoJobActivity:true}});
+   worker=current;current.unref();
+   let done=false;
+   const finish=()=>{
+    if(done)return;done=true;clearTimeout(deadline);
+    if(worker===current)worker=null;
+    schedule();
+   };
+   current.once('message',value=>{
+    if(!stopped&&value&&Number.isInteger(value.active)&&Number.isInteger(value.uncertain))
+     snapshot={...value,checkedAt:Date.now()};
+   });
+   current.once('error',()=>{});
+   current.once('exit',finish);
+   deadline=setTimeout(()=>{void current.terminate().catch(()=>{});},scanTimeoutMs);
+   deadline.unref();
+  }catch{schedule()}
+ }
+ scan();
+ return {
+  read:()=>{
+   const fresh=snapshot&&Date.now()-snapshot.checkedAt<=ttlMs;
+   return fresh?{...snapshot}:{active:null,uncertain:null,checkedAt:snapshot?.checkedAt??null};
+  },
+  stop:()=>{
+   stopped=true;clearTimeout(timer);clearTimeout(deadline);
+   if(worker)void worker.terminate().catch(()=>{});
+  }
+ };
+}
 function cancel(args){
  const job_id=validateId(args?.job_id);
  const m=summarize(job_id);
@@ -388,4 +430,7 @@ function recover(args={}){
  note:'Only registered McpGo operations are recoverable. Never replay an unknown shell command or browser action.'}
 }
 function lockStatus(args={}){return args.resource_key!==undefined?locks.inspect(args.resource_key):locks.list(args)}
-module.exports={activity,tools,startJob,getStatus,recent,cancel,result,output,watch,logs,recover,lockStatus,atomicWrite,dir,ensureRoot,readMeta};
+module.exports={activity,createActivityMonitor,tools,startJob,getStatus,recent,cancel,result,output,watch,logs,recover,lockStatus,atomicWrite,dir,ensureRoot,readMeta};
+
+const {isMainThread,parentPort,workerData}=require('node:worker_threads');
+if(!isMainThread&&workerData?.mcpgoJobActivity===true)parentPort.postMessage(activity());

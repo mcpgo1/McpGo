@@ -56,6 +56,11 @@ export class BrowserActionQueue {
     this.recovering=task;
     try{return await task;}finally{if(this.recovering===task)this.recovering=null;}
   }
+  // Monitoring never joins the user queue or recovers an uncertain action.
+  tryAcquireIdle(){
+    if(this.held||this.waiters.length||this.quarantined||this.recovering)return null;
+    this.held=true;this.startedAt=this.now();return this.release();
+  }
   acquire({signal,priority=false,budgetMs=this.waitMs}={}){
     if(this.quarantined)return Promise.reject(Error('BROWSER_ACTION_OUTCOME_UNKNOWN'));
     if(signal?.aborted)return Promise.reject(Error('BROWSER_QUEUE_CLIENT_GONE'));

@@ -40,7 +40,7 @@ const config=path.join(dataDir,'tunnel-empty-config.yaml');
 writeFileSync(config,'{}\n',{mode:0o600});
 const healthFile=path.join(dataDir,'tunnel-health.url');
 try{unlinkSync(healthFile)}catch(e){if(e.code!=='ENOENT')throw e}
-const args=['run','--config',config,'--control-plane.tunnel-id',id,'--control-plane.api-key','env:CONTROL_PLANE_API_KEY','--mcp.server-url','http://127.0.0.1:8940/mcp','--health.listen-addr','127.0.0.1:0','--health.url-file',healthFile];
+const args=['run','--config',config,'--control-plane.tunnel-id',id,'--control-plane.api-key','env:CONTROL_PLANE_API_KEY','--control-plane.poll-timeout',process.env.CONTROL_PLANE_POLL_TIMEOUT||'15s','--mcp.server-url','http://127.0.0.1:8940/mcp','--health.listen-addr','127.0.0.1:0','--health.url-file',healthFile];
 console.log('Starting secure outbound-only Playwright tunnel');
 const child=spawn('tunnel-client',args,{cwd:mcp,env,stdio:'inherit'});
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>child.kill(signal));
