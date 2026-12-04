@@ -194,7 +194,7 @@ test('lost read and click responses recover after backend completion, with no cl
  const {join}=await import('node:path');
  const {markExecutionComplete}=await import('../execution-fence.mjs');
  const root=mkdtempSync(join(tmpdir(),'mcpgo-stage4-'));
- let pages=['https://a.invalid/','https://b.invalid/'],current=0,clicks=0,reads=0,selects=0,lose=null,complete=null;
+ let pages=['https://a.invalid/','https://b.invalid/'],current=0,clicks=0,reads=0,selects=0,lose=null,complete=null,failRecovery=false;
  const backend=http.createServer(async(req,res)=>{
   let raw='';for await(const part of req)raw+=part;
   const msg=JSON.parse(raw||'{}');
@@ -214,12 +214,17 @@ test('lost read and click responses recover after backend completion, with no cl
    res.destroy();return;
   }
   markExecutionComplete(_meta.mcpgoExecutionFence,root);
+  if(failRecovery&&String(msg.id).startsWith('recovery-')){
+   failRecovery=false;
+   return respond(res,msg.id,{isError:true,content:[{type:'text',text:'Temporary read failure'}]});
+  }
   return respond(res,msg.id,{content:[{type:'text',text}]});
  });
  const backendPort=await listen(backend),reserved=http.createServer(),proxyPort=await listen(reserved);
  await new Promise(resolve=>reserved.close(resolve));
  const proxy=spawn(process.execPath,[fileURLToPath(new URL('../restricted-proxy.mjs',import.meta.url)),'shared'],{
-  env:{...process.env,MCPGO_PROXY_PORT:String(proxyPort),MCPGO_BACKEND_PORT:String(backendPort),
+  env:{...process.env,NODE_ENV:'test',MCPGO_TEST_BROWSER_RECOVERY_TICK_MS:'3000',
+   MCPGO_PROXY_PORT:String(proxyPort),MCPGO_BACKEND_PORT:String(backendPort),
    MCPGO_EXECUTION_ROOT:root,MCPGO_ACTION_ROOT:join(root,'receipts')},stdio:['ignore','pipe','pipe']});
  const url='http://127.0.0.1:'+proxyPort;
  let id=0;
@@ -249,8 +254,14 @@ test('lost read and click responses recover after backend completion, with no cl
   assert.equal((await A('browser_tabs',{action:'list'})).status,503);
   assert.equal(reads,before,'no probe before backend completion proof');
   complete();
+  failRecovery=true;
+  assert.equal((await A('browser_tabs',{action:'list'})).status,503);
+  assert.equal(reads,before+1,'one failed completed recovery read');
+  assert.equal((await B('browser_tabs',{action:'list'})).status,503);
+  assert.equal(reads,before+1,'cooldown prevents a recovery retry storm');
+  await delay(1100);
   assert.equal((await A('browser_tabs',{action:'list'})).status,200);
-  assert.equal(reads,before+2,'one recovery read and one requested read');
+  assert.equal(reads,before+3,'failed probe, verified recovery and requested read');
   assert.equal((await health()).browserQueue.quarantined,false);
   lose='browser_click';const actionId='stage4-click-0001';
   assert.equal((await A('browser_click',{target:'test-button'},actionId)).status,503);
@@ -264,6 +275,25 @@ test('lost read and click responses recover after backend completion, with no cl
   assert.equal(clicks,1);
   const later=await call('stage4-A','mcpgo_action_status',{request_id:actionId});
   assert.equal(later.value.result.structuredContent.state,'unknown');
+  // The background recovery timer needs no follow-up browser command.
+  lose='browser_tabs';
+  assert.equal((await A('browser_tabs',{action:'list'})).status,503);
+  const beforeAuto=reads;
+  complete();
+  const until=Date.now()+6500;
+  while((await health()).browserQueue.quarantined&&Date.now()<until)await delay(100);
+  assert.equal((await health()).browserQueue.quarantined,false);
+  assert.equal(reads,beforeAuto+1,'background recovery performs only one passive read');
+  assert.equal(clicks,1,'background recovery never replays mutations');
+  // A refused TCP connection on localhost cannot have dispatched a tool.
+  backend.closeAllConnections?.();
+  await new Promise(resolve=>backend.close(resolve));
+  assert.notEqual((await A('browser_tabs',{action:'list'})).status,200);
+  assert.equal((await health()).browserQueue.quarantined,false,'no fence after refused connection');
+  await new Promise(resolve=>backend.listen(backendPort,'127.0.0.1',resolve));
+  await delay(3200);
+  assert.equal((await A('browser_tabs',{action:'list'})).status,200);
+  assert.equal(clicks,1);
  }finally{
   proxy.kill('SIGTERM');backend.closeAllConnections?.();await new Promise(resolve=>backend.close(resolve));
   rmSync(root,{recursive:true,force:true});

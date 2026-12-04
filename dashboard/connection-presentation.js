@@ -5,7 +5,10 @@
  const reasons={
   SERVICE_STOPPED:'Служба остановлена',HEALTH_STALE:'Данные устарели',
   LOCAL_MCP_UNAVAILABLE:'Локальный MCP не отвечает',LOCAL_MCP_BACKEND_UNAVAILABLE:'Backend или прокси Playwright не отвечает',
-  BROWSER_QUEUE_QUARANTINED:'Очередь Playwright в карантине: исход действия неизвестен',
+  BROWSER_QUEUE_QUARANTINED:'Ожидание подтверждения завершения операции Playwright',
+  BROWSER_RECOVERY_PENDING:'Автоматическое восстановление Playwright',
+  BROWSER_RECOVERY_AWAITING_COMPLETION:'Ожидание подтверждения завершения предыдущей операции',
+  BROWSER_RECOVERY_EVIDENCE_INVALID:'Не удалось проверить журнал выполнения Playwright',
   BROWSER_QUEUE_BLOCKED:'Очередь Playwright заблокирована',BROWSER_QUEUE_UNCONFIRMED:'Нет данных очереди Playwright',TUNNEL_AUTH:'Требуется авторизация туннеля',TUNNEL_AUTH_REQUIRED:'Требуется авторизация туннеля',TUNNEL_REGION_RESTRICTED:'Провайдер ограничил подключение по региону',
   TUNNEL_OWNER_ALREADY_RUNNING:'Обнаружен другой экземпляр туннеля; запуск заблокирован',TUNNEL_OWNER_UNKNOWN:'Не удалось подтвердить отсутствие старого туннеля',
   LAUNCHD_STATE_UNKNOWN:'Не удалось проверить состояние launchd',RECOVERY_OWNER_NOT_EXCLUSIVE:'Для автовосстановления требуется безопасное переподключение старого агента',RETRY_BUDGET_EXHAUSTED:'Пауза после повторных отказов',
@@ -41,7 +44,7 @@
    lastSuccessAt:finite(c?.lastSuccessAt)?c.lastSuccessAt:null,
    lastTunnelPollAt:visible&&finite(c?.lastTunnelPollAt)?c.lastTunnelPollAt:null,
    retryInProgress:visible&&c?.pollState==='polling',
-   nextRetryAt:!['stale','stopped','unconfigured'].includes(state)?(finite(c?.nextPollAt)&&c.nextPollAt>=now?c.nextPollAt:rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null):null};
+   nextRetryAt:!['stale','stopped','unconfigured'].includes(state)?(finite(c?.queue?.nextRecoveryAt)&&c.queue.nextRecoveryAt>=now?c.queue.nextRecoveryAt:finite(c?.nextPollAt)&&c.nextPollAt>=now?c.nextPollAt:rec?.desired===true&&finite(rec.nextRetryAt)?rec.nextRetryAt:null):null};
  }
  function detail(p,format=at=>new Date(at).toLocaleString('ru-RU')){
   return p.reason+' · Последняя успешная проверка: '+(p.lastSuccessAt==null?'—':format(p.lastSuccessAt))+

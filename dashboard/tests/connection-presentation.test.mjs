@@ -28,6 +28,7 @@ const cases=[
  {name:'initial no evidence',c:null,configured:true,expected:'unknown',recover:false},
  {name:'browser evidence expiry',c:{...good,browser:'ready',lastBrowserAt:now-300001},configured:true,expected:'unknown',recover:true},
  {name:'queue quarantine visible even when tunnel is down',c:{...bad,browser:'failed',browserReason:'BROWSER_QUEUE_QUARANTINED',queue:{quarantined:true}},rec:recovery,configured:true,expected:'recovering',recover:false},
+ {name:'automatic browser recovery',c:{...good,state:'recovering',reason:'BROWSER_RECOVERY_PENDING',browser:'recovering',queue:{blocked:true,quarantined:true,nextRecoveryAt:now+3000}},configured:true,expected:'recovering',recover:false},
  {name:'provider region denial',c:{...bad,state:'auth',reason:'TUNNEL_REGION_RESTRICTED',tunnel:'auth'},rec:recovery,configured:true,expected:'auth',recover:false},
  {name:'simultaneous local and provider failure',c:{...bad,mcp:false,reason:'LOCAL_MCP_UNAVAILABLE',tunnelReason:'POLL_NETWORK_ERROR',pollState:'polling',lastTunnelPollAt:checked-5000},configured:true,expected:'degraded',recover:false},
  {name:'old launchd owner',c:good,rec:{desired:true,status:'UNMONITORED',lastProblem:'RECOVERY_OWNER_NOT_EXCLUSIVE'},configured:true,expected:'ready',recover:true},
@@ -40,10 +41,10 @@ test('web and Electron load identical presentation and match expected states/act
   const view=project(web,x);assert.deepEqual(view,project(electron,x),x.name);
   assert.equal(view.state,x.expected,x.name);assert.equal(view.canRecover,x.recover,x.name);
   assert.equal(view.lastSuccessAt,x.c?.lastSuccessAt??null,x.name);
-  assert.equal(view.nextRetryAt,['stale','stopped','unconfigured'].includes(view.state)?null:x.rec?.nextRetryAt??null,x.name);
+  assert.equal(view.nextRetryAt,['stale','stopped','unconfigured'].includes(view.state)?null:(x.c?.queue?.nextRecoveryAt??x.rec?.nextRetryAt??null),x.name);
   assert.match(web.detail(view,at=>String(at)),/Последняя успешная проверка: .*Следующая попытка:/);
  }
- assert.match(project(web,cases[14]).reason,/карантине/);
+ assert.match(project(web,cases[14]).reason,/подтверждения завершения/);
  const simultaneous=project(web,cases.find(x=>x.name==='simultaneous local and provider failure'));
  assert.match(simultaneous.reason,/Локальный MCP.*Сетевая ошибка/);
  assert.match(web.detail(simultaneous,String),/Последний успешный polling: .*Запрос уже выполняется/);

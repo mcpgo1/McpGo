@@ -131,7 +131,7 @@ struct ConnectionChannel: Decodable {
     let tunnel: String
     let browser: String?
     let browserReason: String?
-    struct Queue: Decodable { let blocked: Bool?; let quarantined: Bool? }
+    struct Queue: Decodable { let blocked: Bool?; let quarantined: Bool?; let nextRecoveryAt: Double? }
     let queue: Queue?
     let lastBrowserAt: Double?
     let lastCallAt: Double?
@@ -180,7 +180,10 @@ struct ConnectionPresentation {
         "HEALTH_STALE": "Данные устарели",
         "LOCAL_MCP_UNAVAILABLE": "Локальный MCP не отвечает",
         "LOCAL_MCP_BACKEND_UNAVAILABLE": "Backend или прокси Playwright не отвечает",
-        "BROWSER_QUEUE_QUARANTINED": "Очередь Playwright в карантине: исход действия неизвестен",
+        "BROWSER_QUEUE_QUARANTINED": "Ожидание подтверждения завершения операции Playwright",
+        "BROWSER_RECOVERY_PENDING": "Автоматическое восстановление Playwright",
+        "BROWSER_RECOVERY_AWAITING_COMPLETION": "Ожидание подтверждения завершения предыдущей операции",
+        "BROWSER_RECOVERY_EVIDENCE_INVALID": "Не удалось проверить журнал выполнения Playwright",
         "BROWSER_QUEUE_BLOCKED": "Очередь Playwright заблокирована",
         "BROWSER_QUEUE_UNCONFIRMED": "Нет данных очереди Playwright",
         "TUNNEL_AUTH": "Требуется авторизация туннеля",
@@ -246,7 +249,7 @@ struct ConnectionPresentation {
                 extraReasons.append(code)
             }
         }
-        let next = !["stale", "stopped", "unconfigured"].contains(state) ? (c?.nextPollAt.flatMap { $0 >= now ? $0 : nil } ?? (rec?.desired == true ? rec?.nextRetryAt : nil)) : nil
+        let next = !["stale", "stopped", "unconfigured"].contains(state) ? (c?.queue?.nextRecoveryAt.flatMap { $0 >= now ? $0 : nil } ?? c?.nextPollAt.flatMap { $0 >= now ? $0 : nil } ?? (rec?.desired == true ? rec?.nextRetryAt : nil)) : nil
         return Self(state: state, label: labels[state] ?? "Не подтверждён",
                     reason: (reason.map { reasons[$0] ?? $0 } ?? (state == "ready" ? "Локальный MCP и связь с OpenAI подтверждены" : "Соединение не подтверждено")) + extraReasons.compactMap { reasons[$0] }.map { " · " + $0 }.joined(),
                     lastSuccessAt: c?.lastSuccessAt, nextRetryAt: next,

@@ -122,11 +122,20 @@ test('quarantine and a blocked queue are explicit diagnoses; ordinary active que
  ]){
    const state=health.snapshotHealth('browser',true,{...good,backend:true,proxy:true,telemetry:{...telemetry,browserQueue:queue}},now);
    assert.equal(state.state,'degraded');assert.equal(state.reason,reason);
-   assert.deepEqual(state.queue,queue);
+   assert.deepEqual(state.queue,{...queue,recoveryState:null,nextRecoveryAt:null});
  }
  assert.equal(health.snapshotHealth('browser',true,{...good,backend:true,proxy:true,
    telemetry:{...telemetry,browserQueue:{active:true,waiting:1,quarantined:false,blocked:false}}},now).state,'ready');
  assert.equal(health.snapshotHealth('browser',true,{...good,backend:false,proxy:true,telemetry},now).reason,'LOCAL_MCP_BACKEND_UNAVAILABLE');
+ for(const [phase,reason,expected] of [
+   ['retrying','BROWSER_RECOVERY_PENDING','recovering'],
+   ['awaiting_completion','BROWSER_RECOVERY_AWAITING_COMPLETION','degraded'],
+   ['needs_attention','BROWSER_RECOVERY_EVIDENCE_INVALID','degraded']
+ ]){
+  const queue={...clearQueue,blocked:true,quarantined:true,recoveryState:phase,nextRecoveryAt:phase==='retrying'?now+1000:null};
+  const h=health.snapshotHealth('browser',true,{...good,backend:true,proxy:true,telemetry:{...telemetry,browserQueue:queue}},now);
+  assert.equal(h.state,expected);assert.equal(h.reason,reason);assert.deepEqual(h.queue,queue);
+ }
 });
 
 test('JSON, multiline SSE and service events use the same strict matching complete response',async()=>{

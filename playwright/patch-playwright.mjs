@@ -95,10 +95,32 @@ const completionPatch = `      // McpGo execution fence: completion is independe
         }
       } catch {}
 `;
+// v1 wrote completion only on success. Migrate either regex spelling
+// explicitly so an installed bundle never retains the old success-only marker.
+const completionV2 = String.raw`      // McpGo execution fence v2: handler settled, including exceptions.
+      try {
+        const token = request2.params._meta?.mcpgoExecutionFence;
+        if (typeof token === "string" && /^\d{1,5}:[a-f0-9-]{36}$/.test(token)) {
+          const fs = require("node:fs"), path = require("node:path");
+          const root = process.env.MCPGO_EXECUTION_ROOT || path.join(require("node:os").homedir(), ".mcpgo-browser-execution");
+          const pending = path.join(root, token.split(":")[0] + ".pending.json");
+          if (JSON.parse(fs.readFileSync(pending, "utf8")).token === token)
+            fs.writeFileSync(path.join(root, token.replace(":", "-") + ".done"), "", {flag:"wx", mode:0o600});
+        }
+      } catch {}
+`;
+const toolHandlerEnd = '        isError: true\n      };\n    }\n  });\n  return server;';
+const patchedHandlerEnd = '        isError: true\n      };\n    } finally {\n'+completionV2+'    }\n  });\n  return server;';
 export function patchExecutionSource(source) {
-  if (source.includes(completionPatch)) return {source,modified:false};
-  if(source.split(toolReturn).length!==2)throw Error("Unsupported Playwright tool completion signature");
-  return {source:source.replace(toolReturn,completionPatch+toolReturn),modified:true};
+  if (source.includes(patchedHandlerEnd)) return {source,modified:false};
+  const oldVariants=[completionPatch,completionPatch.replace('/^\\d{1,5}', '/^d{1,5}')];
+  for(const old of oldVariants)if(source.includes(old))source=source.replace(old,'');
+  const begin=source.indexOf(toolReturn);
+  if(begin<0||source.indexOf(toolReturn,begin+toolReturn.length)!==-1)
+    throw Error("Unsupported Playwright tool completion signature");
+  const end=source.indexOf(toolHandlerEnd,begin);
+  if(end<0||end-begin>1500)throw Error("Unsupported Playwright tool handler end");
+  return {source:source.slice(0,end)+patchedHandlerEnd+source.slice(end+toolHandlerEnd.length),modified:true};
 }
 export function patchSource(source) {
   if (source.includes(patched)) return {source,modified:false};

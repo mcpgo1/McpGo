@@ -32,9 +32,9 @@ function render(data,received=false){
   mark('terminal-oneshot',fresh(h.terminal)&&h.terminal.mcp,fresh(h.terminal)&&h.terminal.mcp?'MCP готов'+(Number.isInteger(data.terminalActivity?.active_requests)?' · PTY: '+data.terminalActivity.interactive_sessions+' · Запросы: '+data.terminalActivity.active_requests+' · Jobs: '+(data.terminalActivity.jobs?.active??'?'):'')+(data.terminalActivity?.lost_interactive_sessions?' · Потеряны PTY: '+data.terminalActivity.lost_interactive_sessions:''):'MCP не подтверждён');
   mark('terminal-tunnel',fresh(h.terminal)&&h.terminal.tunnel==='ready',
     fresh(h.terminal)?(h.terminal.tunnel==='ready'?'Туннель готов':terminal.reason):'Нет актуальной проверки',t.tunnel.running&&rec.terminal?.status==='NEEDS_ATTENTION');
-  mark('playwright-browser',fresh(h.browser)&&h.browser.browser==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000,h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?'Очередь в карантине':h.browser?.browserReason==='BROWSER_QUEUE_BLOCKED'?'Очередь заблокирована':h.browser?.browser==='failed'?'Нет связи с расширением':browserOn?'Подключено':'Не подтверждено',p.browser.running&&!browserOn);
+  mark('playwright-browser',fresh(h.browser)&&h.browser.browser==='ready'&&Date.now()-h.browser.lastBrowserAt<=300000,h.browser?.browserReason?.startsWith('BROWSER_RECOVERY_')||h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?browser.reason:h.browser?.browserReason==='BROWSER_QUEUE_BLOCKED'?'Очередь заблокирована':h.browser?.browser==='failed'?'Нет связи с расширением':browserOn?'Подключено':'Не подтверждено',p.browser.running&&!browserOn);
   const chromeState=p.browserSession?.browser || 'unknown';
-  const chromeDetail=h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?'Очередь в карантине: исход действия неизвестен':
+  const chromeDetail=h.browser?.browserReason?.startsWith('BROWSER_RECOVERY_')||h.browser?.browserReason==='BROWSER_QUEUE_QUARANTINED'?browser.reason:
     h.browser?.browserReason==='BROWSER_QUEUE_BLOCKED'?'Очередь заблокирована':chromeState==='connected'?'Chrome подключён':
     chromeState==='degraded'?'Chrome: требуется восстановление':
     chromeState==='connecting'?'Chrome: подключение':

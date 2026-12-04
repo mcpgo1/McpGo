@@ -9,7 +9,12 @@ function browserEvidence(telemetry,now=Date.now(),failedAt=null){
   const last=Date.parse(telemetry?.lastConnectedAt||'');
   const evidence=(state,reason)=>({state,reason,lastConnectedAt:Number.isFinite(last)?last:null});
   const queue=telemetry?.browserQueue;
-  if(queue?.quarantined===true)return evidence('failed','BROWSER_QUEUE_QUARANTINED');
+  if(queue?.quarantined===true){
+    if(queue.recoveryState==='retrying')return evidence('recovering','BROWSER_RECOVERY_PENDING');
+    if(queue.recoveryState==='needs_attention')return evidence('failed','BROWSER_RECOVERY_EVIDENCE_INVALID');
+    if(queue.recoveryState==='awaiting_completion')return evidence('failed','BROWSER_RECOVERY_AWAITING_COMPLETION');
+    return evidence('failed','BROWSER_QUEUE_QUARANTINED');
+  }
   if(queue?.blocked===true)return evidence('failed','BROWSER_QUEUE_BLOCKED');
   if(Number.isFinite(failedAt)&&(!Number.isFinite(last)||last<=failedAt))return evidence('failed','BROWSER_CONNECTION_FAILED');
   if(!telemetry)return evidence('unknown','BROWSER_TELEMETRY_UNAVAILABLE');
@@ -30,7 +35,7 @@ function evaluate({running,mcp,tunnel,browser,backend,proxy,queue,checkedAt,last
   else if(backend===false||proxy===false){state='degraded';reason='LOCAL_MCP_BACKEND_UNAVAILABLE'}
   else if(mcp!==true){state='degraded';reason='LOCAL_MCP_UNAVAILABLE'}
   else if(tunnel!=='ready'){state=tunnel==='auth'?'auth':tunnel==='unmonitored'?'unknown':'degraded';reason='TUNNEL_'+String(tunnel||'UNKNOWN').toUpperCase()}
-  else if(browser&&browser.state!=='ready'){state=browser.state==='failed'?'degraded':'unknown';reason=browser.reason}
+  else if(browser&&browser.state!=='ready'){state=browser.state==='failed'?'degraded':browser.state==='recovering'?'recovering':'unknown';reason=browser.reason}
   return {state,reason,checkedAt:checkedAt||null,mcp:current&&mcp===true,tunnel:current?tunnel||'unknown':'unknown',
     backend:current?backend??null:null,proxy:current?proxy??null:null,queue:current?queue??null:null,
     browser:browser?current?browser.state:'unknown':null,browserReason:current?browser?.reason??null:null,lastBrowserAt:browser?.lastConnectedAt??null,
@@ -129,7 +134,9 @@ function snapshotHealth(channel,running,data,now=Date.now(),failedAt=null){
   const result=evaluate({running,mcp:d.mcp,tunnel:d.tunnel,checkedAt:d.checkedAt,
     backend:channel==='browser'&&data?d.backend===true:d.backend,proxy:channel==='browser'&&data?d.proxy===true:d.proxy,queue:channel==='browser'&&d.telemetry?.browserQueue?{
       active:d.telemetry.browserQueue.active===true,waiting:Number.isFinite(d.telemetry.browserQueue.waiting)?d.telemetry.browserQueue.waiting:null,
-      blocked:d.telemetry.browserQueue.blocked===true,quarantined:d.telemetry.browserQueue.quarantined===true}:null,
+      blocked:d.telemetry.browserQueue.blocked===true,quarantined:d.telemetry.browserQueue.quarantined===true,
+      recoveryState:d.telemetry.browserQueue.recoveryState??null,
+      nextRecoveryAt:Number.isFinite(d.telemetry.browserQueue.nextRecoveryAt)?d.telemetry.browserQueue.nextRecoveryAt:null}:null,
     lastCallAt:d.telemetry?.lastSuccessfulCallAt,
     browser:channel==='browser'?browserEvidence(d.telemetry,now,failedAt):null},now);
   if(result.state==='auth'&&['TUNNEL_REGION_RESTRICTED','TUNNEL_AUTH_REQUIRED'].includes(d.tunnelProbe?.reason))result.reason=d.tunnelProbe.reason;

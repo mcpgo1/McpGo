@@ -120,39 +120,77 @@ const browserQueue=new BrowserActionQueue({
 const executionFence=new ExecutionFence(BACKEND_PORT);
 try{if(executionFence.pending())browserQueue.quarantine();}catch{browserQueue.quarantine();}
 const EXECUTION_MS=55000, PRECHECK_MS=15000;
-const browserQueueStatus=()=>browserQueue.status();
-const acquireBrowserLock=async opts=>{
- if(opts.signal?.aborted)throw Error('BROWSER_QUEUE_CLIENT_GONE');
- if(browserQueue.status().quarantined){
-  await browserQueue.recover(async()=>{
+const browserQueueStatus=()=>{
+ const status=browserQueue.status();
+ if(!status.quarantined)return {...status,recoveryState:null,nextRecoveryAt:null};
+ try{
+  const token=executionFence.pending();
+  if(token&&executionFence.proved(token))return {...status,recoveryState:'retrying',
+   nextRecoveryAt:Math.max(Date.now(),recoveryRetryAt,Date.now()+browserSession.status().cooldownMs)};
+  return {...status,recoveryState:'awaiting_completion',nextRecoveryAt:null};
+ }catch{return {...status,recoveryState:'needs_attention',nextRecoveryAt:null};}
+};
+// Only an actual persistent fence (or an unreadable fence) can stop dispatch.
+// Outer orchestration errors must not create a lock with no recovery evidence.
+function recordUncertainExecution(){
+ try{if(executionFence.pending())browserQueue.quarantine();}
+ catch{browserQueue.quarantine();}
+ browserSession.recordBrowserEvent('outcome_unknown');
+}
+const connectionRefusedBeforeDispatch=e=>e?.code==='ECONNREFUSED'&&e?.syscall==='connect';
+// Completed recovery reads may fail for transient reasons. Keep the proof
+// of completion, but rate-limit subsequent read-only verification attempts.
+let recoveryRetryAt=0,recoveryFailures=0;
+const delayRecovery=()=>{
+ recoveryFailures++;
+ recoveryRetryAt=Date.now()+Math.min(30000,1000*2**Math.min(5,recoveryFailures-1));
+};
+const recoverBrowser=async()=>{
+ if(!browserQueue.status().quarantined)return true;
+ return browserQueue.recover(async()=>{
    const token=executionFence.pending();
-   if(!token||!executionFence.proved(token)||!sharedSessionId)return false;
+   if(!token||!executionFence.proved(token)||Date.now()<recoveryRetryAt||
+      browserSession.status().cooldownMs>0)return false;
    const isolated=executionFence.isolated(token);
-   if(isolated){
+   if(isolated||!sharedSessionId){
     // A controlled isolation also invalidates all in-memory ownership.
-    expireSession(sharedSessionId);
-    await ensurePrivatePlaywright();
+    if(isolated)expireSession(sharedSessionId);
+    try{await ensurePrivatePlaywright();}
+    catch(e){delayRecovery();throw e;}
    }
    const probeToken=executionFence.advance(token);
    const payload={jsonrpc:'2.0',id:'recovery-'+randomUUID(),method:'tools/call',
     params:{name:'browser_tabs',arguments:{action:'list'},_meta:{mcpgoExecutionFence:probeToken}}};
    let answer;
    try{answer=await rawUpstreamRequest(payload,{'mcp-session-id':sharedSessionId},'POST',PRECHECK_MS);}
-   catch(e){browserSession.recordBrowserEvent('outcome_unknown');throw e;}
+   catch(e){
+    if(connectionRefusedBeforeDispatch(e))markExecutionComplete(probeToken,executionFence.root);
+    delayRecovery();browserSession.recordBrowserEvent('outcome_unknown');throw e;
+   }
    browserSession.recordBrowserResult(answer);
-   if(isExpired(answer))expireSession(sharedSessionId);
-   if(answer.status!==200||answer.message?.error||answer.message?.result?.isError||
+   const expired=isExpired(answer);
+   if(expired)expireSession(sharedSessionId);
+   if(answer.status!==200||!answer.message||answer.message?.error||answer.message?.result?.isError||
       browserTransportFailedFromTabList(answer)||!extractMcpToolText(answer).includes('### Result')){
-    // A completed but unsuccessful check is not a recovery. Require new
-    // isolation evidence instead of an unbounded loop of checks.
-    executionFence.removeMarkers(probeToken);
+    // A failed read is not recovery. A matching terminal response or a
+    // rejected expired session does prove that this read is no longer running.
+    // Preserve that evidence; never dispatch user actions until a later
+    // verification succeeds. Authorization failures retain the old stop rule.
+    if((answer.status===200&&answer.message)||expired)
+      markExecutionComplete(probeToken,executionFence.root);
+    else if([401,403].includes(answer.status))executionFence.removeMarkers(probeToken);
+    delayRecovery();
     return false;
    }
    agentTabs.refresh(extractMcpToolText(answer));
    executionFence.clear(probeToken);
+   recoveryRetryAt=0;recoveryFailures=0;
    return true;
   });
- }
+};
+const acquireBrowserLock=async opts=>{
+ if(opts.signal?.aborted)throw Error('BROWSER_QUEUE_CLIENT_GONE');
+ await recoverBrowser();
  return browserQueue.acquire(opts);
 };
 
@@ -168,8 +206,9 @@ async function upstreamRequest(payload, headers={}, method='POST', timeout=12000
     const reply=await rawUpstreamRequest(wire,headers,method,timeout);
     if(reply.status===200&&reply.message||isExpired(reply)){
       if(clientGone()&&reply.status===200){
-        markExecutionComplete(token,executionFence.root);
-        browserSession.recordBrowserEvent('outcome_unknown');browserQueue.quarantine();
+        // Matching reply proves the handler settled, even if the downstream
+        // caller never saw the result. The action receipt stays unknown.
+        executionFence.clear(token);
         throw Error('Downstream lost before response');
       }
       executionFence.clear(token);
@@ -177,8 +216,10 @@ async function upstreamRequest(payload, headers={}, method='POST', timeout=12000
     }
     throw Error('Unproved browser execution response');
   }catch(e){
-    browserSession.recordBrowserEvent('outcome_unknown');
-    browserQueue.quarantine();
+    if(token&&connectionRefusedBeforeDispatch(e)){
+     executionFence.clear(token);
+     browserSession.recordBrowserEvent('transport_unavailable');
+    }else recordUncertainExecution();
     throw e;
   }
 }
@@ -432,10 +473,8 @@ async function tabSnapshot(headers,{track=true,deadlineAt=Infinity}={}){
       Math.max(1,Math.min(PRECHECK_MS,deadlineAt-Date.now())));
     browserSession.recordBrowserResult(response);
   }catch(e){
-    // A previous tab inspection may still be running on the shared active tab.
-    // Do not admit another command until a controlled backend restart.
-    browserSession.recordBrowserEvent('outcome_unknown');
-    browserQueue.quarantine();
+    // The upstream fence, not the outer catch, determines whether dispatch is unsafe.
+    recordUncertainExecution();
     throw e;
   }
   if(isExpired(response))expireSession(headers['mcp-session-id']);
@@ -466,8 +505,7 @@ async function verifyActiveUrl(headers,expected,deadlineAt=Infinity){
   params:{name:'browser_evaluate',arguments:{function:'() => ({url: location.href})'}}},headers,'POST',
   Math.max(1,Math.min(PRECHECK_MS,deadlineAt-Date.now())));
  }catch(e){
-  browserSession.recordBrowserEvent('outcome_unknown');
-  browserQueue.quarantine();
+  recordUncertainExecution();
   throw e;
  }
  const active=parseActiveUrl(answer);
@@ -687,7 +725,7 @@ const server = http.createServer(async (req,res) => {
      if(res.destroyed)return;
      return error(res,e.message==='BROWSER_ACTION_OUTCOME_UNKNOWN'?503:429,
       e.message==='BROWSER_ACTION_OUTCOME_UNKNOWN'?
-        'BROWSER_ACTION_OUTCOME_UNKNOWN: shared Chrome queue quarantined; no replay':
+        'BROWSER_ACTION_OUTCOME_UNKNOWN: browser recovery pending; previous action will not be replayed':
       e.message==='BROWSER_QUEUE_CLIENT_GONE'?'Browser client disconnected before dispatch':
       e.message==='BROWSER_QUEUE_WAIT_TIMEOUT'?'Browser action queue wait timed out':
         'Browser action queue full',data?.id??null);
@@ -868,12 +906,9 @@ const server = http.createServer(async (req,res) => {
       Math.max(1,Math.min(data?.method==='tools/call'?EXECUTION_MS:12000,remaining())),()=>res.destroyed)}
     catch(e){
       if(actionId)actionGuard.finish(actionId,'unknown',null);
-      // Even a read-only upstream request can still be operating on the
-      // shared active tab after its HTTP response is lost. Fail closed until
-      // a controlled backend restart rather than overlap a later click.
+      // The upstream fence records whether execution may still be running.
       if(isBrowserCall||isTabHandleCall||isTabLeaseCall){
-        browserSession.recordBrowserEvent('outcome_unknown');
-        browserQueue.quarantine();
+        if(!connectionRefusedBeforeDispatch(e))recordUncertainExecution();
         return error(res,503,'BROWSER_ACTION_OUTCOME_UNKNOWN: no replay; wait for verified execution completion and a read-only recovery check',data?.id??null);
       }
       throw e;
@@ -905,8 +940,7 @@ const server = http.createServer(async (req,res) => {
       }catch(e){
         // A screenshot can still be using the active tab after the connection
         // disappears. Never dispatch another browser action while uncertain.
-        browserSession.recordBrowserEvent('outcome_unknown');
-        browserQueue.quarantine();
+        recordUncertainExecution();
         return error(res,503,'BROWSER_ACTION_OUTCOME_UNKNOWN: visual fallback interrupted',data?.id??null);
       }
     }
@@ -1009,6 +1043,12 @@ const server = http.createServer(async (req,res) => {
 // session, queue and durable execution fence as user reads. /healthz stays
 // passive. No navigation, focus change, tab leasing or new workspace.
 const monitorTest=process.env.NODE_ENV==='test';
+const recoveryEvery=monitorTest?Number(process.env.MCPGO_TEST_BROWSER_RECOVERY_TICK_MS||0):1000;
+if(Number.isFinite(recoveryEvery)&&recoveryEvery>0){
+ const recoveryTimer=setInterval(()=>{void recoverBrowser().catch(()=>{})},recoveryEvery);
+ recoveryTimer.unref();
+ server.once('close',()=>clearInterval(recoveryTimer));
+}
 const monitorEvery=monitorTest?Number(process.env.MCPGO_TEST_BROWSER_MONITOR_TICK_MS||0):30000;
 const monitorAge=monitorTest?Number(process.env.MCPGO_TEST_BROWSER_MONITOR_AGE_MS||100):60000;
 let monitorLastAttempt=0;

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {patchSource} from '../patch-playwright.mjs';
+import {patchSource,patchExecutionSource} from '../patch-playwright.mjs';
+import {createRequire} from 'node:module';
+import os from 'node:os';
+import {ExecutionFence} from '../execution-fence.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const upstream=path.resolve(root,'../node_modules/playwright-core/lib/coreBundle.js');
 test('metadata patch is applied and repeatable',()=>{
@@ -73,4 +76,27 @@ test('eight unresponsive Chrome tab titles fit inside the proxy 12-second inspec
  }
  const elapsed=Date.now()-start;
  assert.ok(elapsed<5500,`Eight stuck titles must not cause a 12s tab-list timeout; got ${elapsed}ms`);
+});
+
+test('completion patch is repeatable and runs after a thrown handler without losing its regex',async()=>{
+ const bundle=fs.readFileSync(upstream,'utf8');
+ assert.equal(patchExecutionSource(bundle).modified,false);
+ const fragmentStart=bundle.indexOf('      // McpGo execution fence v2:');
+ const fragmentEnd=bundle.indexOf('      } catch {}',fragmentStart)+'      } catch {}'.length;
+ assert.ok(fragmentStart>=0&&fragmentEnd>fragmentStart);
+ const fragment=bundle.slice(fragmentStart,fragmentEnd);
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mcpgo-fence-patch-'));
+ try{
+  const fence=new ExecutionFence(8931,dir),token=fence.begin();
+  const run=new Function('require','process','request2','work',
+    'return (async()=>{try{return await work();}finally{'+fragment+'}})()');
+  const req={params:{_meta:{mcpgoExecutionFence:token}}};
+  let settle;
+  const pending=run(createRequire(import.meta.url),{env:{MCPGO_EXECUTION_ROOT:dir}},req,
+    ()=>new Promise((resolve,reject)=>{settle=reject;}));
+  assert.equal(fence.proved(token),false,'running handler must not be marked complete');
+  settle(Error('mock tool failure'));
+  await assert.rejects(pending,/mock tool failure/);
+  assert.equal(fence.proved(token),true,'rejected handler must leave a matching completion marker');
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
