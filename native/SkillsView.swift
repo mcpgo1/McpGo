@@ -13,24 +13,24 @@ private struct HubSkill: Identifiable {
         .init(id: "terminalhub-operations", name: "Безопасный терминал",
               subtitle: "Команды, сборки, проверка длительных jobs", symbol: "terminal", tool: "ChatTerminalHub"),
         .init(id: "playwrighthub-qa", name: "Браузерное тестирование",
-              subtitle: "UI, сети, регрессии и личный Chrome (CDP)", symbol: "globe", tool: "PlaywrightHub"),
+              subtitle: "UI, сеть и официальный Playwright Extension", symbol: "globe", tool: "PlaywrightHub"),
         .init(id: "agent-coordination", name: "Координация агентов",
               subtitle: "Inbox, отчёты и передача задач", symbol: "person.2.wave.2", tool: "McpGo"),
         .init(id: "tunnel-diagnostics", name: "Диагностика туннелей",
-              subtitle: "Туннели, Chrome CDP и AutoSend", symbol: "network", tool: "Оба туннеля")
+              subtitle: "Туннели, Playwright Extension и AutoSend", symbol: "network", tool: "Оба туннеля")
     ]
 
-    private var path: String { "\(McpGoPaths.root)/skills/\(id)/SKILL.md" }
-    var fileURL: URL { URL(fileURLWithPath: path) }
-
-    func read() throws -> String {
-        // Signed bundle resources have priority to avoid macOS Desktop TCC
-        // prompts during SwiftUI view rendering.
+    var fileURL: URL {
+        // Prefer the signed skill shown by the installed application.
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("skills/\(id)/SKILL.md"),
            FileManager.default.fileExists(atPath: bundled.path) {
-            return try String(contentsOf: bundled, encoding: .utf8)
+            return bundled
         }
-        return try String(contentsOf: fileURL, encoding: .utf8)
+        return URL(fileURLWithPath: "\(McpGoPaths.root)/skills/\(id)/SKILL.md")
+    }
+
+    func read() throws -> String {
+        try String(contentsOf: fileURL, encoding: .utf8)
     }
 
     func sendToChatText() throws -> String {
@@ -54,7 +54,7 @@ struct SkillsView: View {
     }
 
     private var content: String {
-        (try? current.read()) ?? "Не удалось прочитать SKILL.md. Проверь папку mcphub/skills."
+        (try? current.read()) ?? "Не удалось прочитать SKILL.md из комплекта McpGo."
     }
 
     private func copy(_ value: String, confirmation: String) {
@@ -90,7 +90,7 @@ struct SkillsView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "info.circle.fill")
                     .foregroundStyle(Palette.accent)
-                Text("Навыки хранятся в mcphub/skills. Чтобы применить навык в конкретном чате ChatGPT, нажми «Скопировать для чата» и вставь текст в него. Локальные файлы сами по себе не подключаются как навыки ChatGPT и не расширяют права инструментов.")
+                Text("Чтобы применить навык в конкретном чате ChatGPT, нажми «Скопировать для чата» и вставь текст в него. Локальные файлы сами по себе не подключаются как навыки ChatGPT и не расширяют права инструментов.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)

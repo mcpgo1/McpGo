@@ -1,51 +1,50 @@
 ---
 name: tunnel-diagnostics
-description: Диагностировать Secure MCP Tunnel, LaunchAgents, Chrome CDP и доставку по таймеру.
+description: Диагностировать Secure MCP Tunnel, TerminalHub, Playwright Extension и AutoSend на macOS и Windows, различать локальную и внешнюю готовность и штатное восстановление.
 ---
 # McpGo — диагностика туннелей
 
-## Назначение
-ChatGPT не видит плагин, tunnel-client не подключается, не появляются инструменты после изменения Tunnel ID или runtime-ключа.
+| Контур | macOS LaunchAgents | Windows Electron Runtime | Порты |
+|---|---|---|---|
+| TerminalHub | com.chatterminalhub.oneshot, com.chatterminalhub.tunnel | terminal, terminalTunnel | 12848 |
+| PlaywrightHub | com.mcphub.playwright.browser, com.mcphub.playwright.proxy, com.mcphub.playwright.tunnel | browser, proxy, browserTunnel | backend 8931, Safe proxy 8940 |
+| AutoSend | com.mcphub.autosend, com.mcphub.autosend.browser | autosend, autosendBrowser | 8972, backend 8932 |
 
-## Актуальные контуры
-- **ChatTerminalHub**: профиль `~/.config/tunnel-client/chat-terminal-hub.yaml`, runtime API-ключ в macOS Keychain, server + OneShot + tunnel. Исполняемый скрипт `~/Library/Application Support/ChatTerminalHub/run-tunnel.sh`, а не прежний путь на Desktop; Dashboard исправляет старый LaunchAgent.
-- **PlaywrightHub**: ID в `mcphub/playwright/.cache/tunnel.id`, ключ в Keychain (в старых настройках — защищённый файл); личный Chrome через CDP на MCP 8931, Safe proxy `127.0.0.1:8940/mcp`, tunnel-client.
-- Имена плагинов ChatGPT и идентификаторы `tunnel_...` — разные сущности.
+AutoSend — отдельная группа расширения MCPGO AutoSend, не третий туннель. Внешний браузерный туннель направлен только на 127.0.0.1:8940/mcp. Не открывай raw browser MCP 8931 наружу, не подключайся к нему напрямую и не обходи Safe proxy.
 
-## AutoSend
-Сообщения по таймеру доставляет отдельная служба `com.mcphub.autosend` (`127.0.0.1:8972`) через Playwright CDP MCP (`127.0.0.1:8940/mcp`). Это **не третий туннель** и не Chrome Extension / Native Messaging. Перед отправкой проверяются полный URL чата и занятость ответом. При занятом агенте следует ждать нового интервала, после неясного клика автоматически не повторять отправку.
+## Диагностика
 
-## Безопасная проверка
-1. В McpGo → Обзор проверь статус процессов и портов; это ещё не значит, что внешний туннель подключён.
-2. В Настройках туннелей проверь наличие ID и индикатор сохранения ключа **без чтения самого секрета**.
-3. Для TerminalHub допустима проверка профиля: `tunnel-client doctor --profile chat-terminal-hub --explain`, вывод очистить от токенов.
-4. Прочитай журналы McpGo и минимальные ошибки, не копируй секреты/целиком логи в чат.
-5. Для TerminalHub проверь `launchctl print "gui/$(id -u)/com.chatterminalhub.tunnel"` и `ProgramArguments:0` в `~/Library/LaunchAgents/com.chatterminalhub.tunnel.plist`; путь должен вести в Application Support. Проверь разрешения Tunnels Read + Use, ассоциацию ChatGPT workspace, HTTPS к api.openai.com:443, локальный MCP endpoint.
-6. После устранения причин сделай безопасный вызов инструмента из ChatGPT и только тогда ставь PASS.
+1. В McpGo → Обзор проверь оба канала отдельно: состояние, причину, свежесть, последнюю успешную проверку и следующую попытку. PID, порт, /healthz и /readyz сами по себе не подтверждают связь из ChatGPT.
+2. Проверь нужный компьютер, слушателей и краткий отрезок профильного журнала. Для Chrome/Edge — выбранный профиль, официальное расширение и разрешение подключения. AutoSend — «Проверить без отправки».
+3. При ошибке доступа проверь Tunnel ID, организацию OpenAI Platform, ассоциацию с ChatGPT workspace, Tunnels Read + Use, исходящий HTTPS к api.openai.com:443 и локальный MCP endpoint. Имена плагинов и tunnel_... — разные сущности. Не публикуй приватный терминальный endpoint и секреты.
+4. Runtime-ключ вводит владелец локально через настройки. Проверяй наличие записи, не значение: macOS Keychain или защищённое хранилище Windows. При 401/403 устрани причину авторизации, не перезапускай исправный процесс. Учитывай Retry-After и штатные retries. Не запускай второй poller.
+5. Подтверди связь безопасным terminal_exec либо mcpgo_workspace и browser_tabs(action: list) со своим workspace_id из ChatGPT. При потере Terminal-ответа сначала mcpgo_recover → job_status/job_watch → job_result. Не повторяй команду.
 
-## Восстановление
-- Новый ключ вводится только локально в защищённое поле Настроек туннелей.
-- Переподключай только нужный туннель и только с разрешения: TerminalHub может прервать текущий доступ к Mac.
-- PlaywrightHub должен использовать Safe proxy `8940`, не открывать raw browser MCP `8931` наружу.
+## macOS — команды чтения (zsh)
 
-## CDP — единственный режим браузера
+- launchctl print "gui/$(id -u)/com.chatterminalhub.tunnel" — статус; аналогично для com.mcphub.playwright.tunnel и proxy. Из вывода оставляй состояние/PID/ошибку, не публикуй окружение или секретные аргументы.
+- /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$HOME/Library/LaunchAgents/com.chatterminalhub.tunnel.plist" — сверка пути, если plist существует. Штатный скрипт: ~/Library/Application Support/ChatTerminalHub/run-tunnel.sh, не Desktop.
+- lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(12848|8931|8932|8940|8972) ' — слушатели.
+- curl -fsS --max-time 5 http://127.0.0.1:8940/healthz — локальная проверка Safe proxy; аналогично /readyz. Фильтруй вывод.
+- tunnel-client doctor --profile chat-terminal-hub --explain — только если клиент поддерживает команду (сверь help) и профиль существует. Очисти вывод от токенов.
+- nc -z -w 5 api.openai.com 443 — доступность TCP, не авторизация.
+- Browser Tunnel ID в новых установках: ~/Library/Application Support/McpGo/playwright/tunnel.id; проверяй наличие, не публикуй содержимое.
 
-PlaywrightHub использует `--cdp-endpoint chrome` и уже открытый личный Google Chrome, без расширения, токенов Extension и отдельного профиля. При сбоях проверь `chrome://inspect/#remote-debugging` и статус сервисов McpGo; не запускай новый Chromium.
+## Windows — команды чтения (PowerShell)
 
-## Chrome запрашивает «Разрешить удалённую отладку» на каждом шаге
+- Get-Process -Name 'McpGo','tunnel-client','node' -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,StartTime — наличие процессов. Сверяй имена с установкой, не считай любой node принадлежащим McpGo.
+- Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in 12848,8931,8932,8940,8972 } | Select-Object LocalAddress,LocalPort,OwningProcess — слушатели.
+- Invoke-RestMethod -Uri 'http://127.0.0.1:8940/healthz' -TimeoutSec 5 — локальная проверка Safe proxy; аналогично /readyz. Фильтруй вывод.
+- Test-NetConnection api.openai.com -Port 443 — доступность TCP, не авторизация.
+- Get-ScheduledTask | Where-Object { $_.TaskName -like '*McpGo*' } | Select-Object TaskName,State — диагностика автозапуска при включённой настройке в установленном приложении. В dev задача может отсутствовать. Не регистрируй её вручную.
+- Используй фактический Electron userData и каталог ресурсов из диагностики приложения. Не угадывай путь и не читай файлы ключей/приватного MCP URL. Подтверди внешний доступ инструментом ChatGPT.
 
-Chrome требует согласие на **новую** CDP-сессию. Не отключай защиту браузера: McpGo переиспользует общую upstream MCP-сессию через `playwright/restricted-proxy.mjs`. При повторном предупреждении проверь, не перезапускаются ли `com.mcphub.playwright.proxy`, browser MCP или сам Chrome; не создавай отдельные MCP-подключения к порту `8931` в обход прокси. После настоящего перезапуска может понадобиться однократное подтверждение.
+## Восстановление на обеих ОС
 
+У штатного контроллера один владелец восстановления на канал. macOS: Dashboard координирует замены poller через launchd; Windows: Electron main process владеет Runtime, закрытие окна не означает остановку. Явный Stop сохраняется. Не создавай свой цикл рестартов и не останавливай неизвестный процесс. Переподключай только затронутый туннель по разрешению; учитывай риск потери Terminal-доступа. Не перезапускай Chrome, PTY, Jobs или AutoSend вслед за браузерной ошибкой.
 
-## Долговременные задания после MCP disconnect
+После потери ответа Playwright не повторяет пользовательское действие. Ошибка до отправки не оставляет блокировку очереди. После доказанного завершения обработчика (даже при ошибке) прокси автоматически перепроверяет чтением с backoff до 30 секунд. Если доказательства нет, supervisor новой архитектуры после дополнительного ожидания заменяет только принадлежащий ему backend, дожидается фактического завершения старого процесса и запускает новый. Прокси снова проверяет соединение чтением. После замены создай новый workspace и подтверди владение вкладкой. Исход прежнего действия проверяй отдельно через mcpgo_action_status и чтение сайта. При отказе авторизации, повреждённом журнале или неизвестном владельце автоматическая замена не выполняется: сообщи причину владельцу. В старой сборке без supervisor используй штатные средства McpGo. Не редактируй pending-запись, не вызывай служебную изоляцию вручную и не форсируй доступ.
 
-Перезапуск tunnel не является повторным запуском пользовательской команды. Если агент потерял ответ от `job_start`, сначала запроси `job_recent`, затем `job_status`/`job_watch`. Только `job_result` с достоверным `exit_code=0` позволяет считать локальную команду завершённой успешно. Для browser action ID используй `mcpgo_action_status`; после неизвестного результата Send не нажимай кнопку повторно.
+Если браузер снова просит разрешение подключения, проверь стабильность выбранного профиля, расширения, proxy и backend; подтверждение делает пользователь. Не отключай защиту и не возвращайся к CDP как обходному пути.
 
-## Восстановление McpGo 2.0.4
-
-После ручного успешного запуска Dashboard сохраняет право контроля
-именно этого туннеля. /healthz проверяет liveness, /readyz — readiness.
-Живой, но non-ready tunnel-client автоматически не убивается.
-При трёх liveness-ошибках включается ограниченный reconnect/backoff;
-Chrome, PTY и ранее запущенные команды не повторяются.
-Для поиска заданий после обрыва: mcpgo_recover, затем job_status.
+Контракты: docs/CONNECTION_RECOVERY.md, docs/BROWSER.md, docs/RELIABILITY.md, playwright/execution-fence.mjs. Наличие автоматической замены сверяй с фактической версией runtime.
